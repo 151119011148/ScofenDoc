@@ -8,6 +8,7 @@ import com.scofendoc.entity.Doc;
 import com.scofendoc.entity.Workspace;
 import com.scofendoc.entity.WorkspaceMember;
 import com.scofendoc.repository.DocRepository;
+import com.scofendoc.repository.AttachmentRepository;
 import com.scofendoc.repository.WorkspaceMemberRepository;
 import com.scofendoc.repository.WorkspaceRepository;
 import com.scofendoc.security.AuthUser;
@@ -27,6 +28,7 @@ import java.util.List;
 import java.util.Map;
 import java.util.Objects;
 import java.util.UUID;
+import java.util.stream.Collectors;
 
 /**
  * 空间与文档元数据服务。
@@ -46,13 +48,14 @@ public class DocumentService {
     private final JwtService jwtService;
     private final CollabSearchClient collabSearch;
     private final DocumentAccess access;
+    private final AttachmentRepository attachments;
 
     public DocumentService(WorkspaceRepository workspaceRepo,
                            WorkspaceMemberRepository memberRepo,
                            DocRepository docRepo,
                            MembershipService membership,
                            JwtService jwtService,
-                           CollabSearchClient collabSearch, DocumentAccess access) {
+                           CollabSearchClient collabSearch, DocumentAccess access, AttachmentRepository attachments) {
         this.workspaceRepo = workspaceRepo;
         this.memberRepo = memberRepo;
         this.docRepo = docRepo;
@@ -60,6 +63,7 @@ public class DocumentService {
         this.jwtService = jwtService;
         this.collabSearch = collabSearch;
         this.access = access;
+        this.attachments = attachments;
     }
 
     /* ---------------- 空间 ---------------- */
@@ -107,7 +111,9 @@ public class DocumentService {
         List<Doc> all = docRepo.findByWorkspaceIdAndDeletedFalseOrderBySortOrderAscIdAsc(workspaceId);
         // 一次算完整棵树的章节号，前端拿到就能直接渲染，不必自己再拼一遍
         Map<Long, String> numbers = DocNumbers.of(all);
-        return all.stream().map(d -> toDto(d, numbers.get(d.getId()))).toList();
+        var counts = attachments.countByWorkspace(workspaceId).stream()
+                .collect(Collectors.toMap(AttachmentRepository.DocCount::getDocId, AttachmentRepository.DocCount::getTotal));
+        return all.stream().map(d -> toDto(d, numbers.get(d.getId()), counts.getOrDefault(d.getId(), 0L))).toList();
     }
 
     public DocDto getDoc(Long id, Long userId) {
@@ -118,7 +124,7 @@ public class DocumentService {
         // A direct share must not expose position or parent ID in a private tree.
         if (membership.roleOf(doc.getWorkspaceId(), userId) == null) {
             return new DocDto(doc.getId(), doc.getWorkspaceId(), null, doc.getTitle(), null,
-                    doc.getCollabKey(), 0, doc.getUpdatedAt());
+                    doc.getCollabKey(), 0, doc.getUpdatedAt(), attachments.countByDocId(doc.getId()));
         }
         return toDto(doc);
     }
@@ -380,6 +386,10 @@ public class DocumentService {
         return requireDoc(docId, userId, false);
     }
 
+    public DocumentAccess.Role requireDocRole(Long docId, Long userId) {
+        return access.require(liveDoc(docId), userId);
+    }
+
     /** 供附件上传校验「用户能否写这篇文档」 */
     public Doc requireDocWrite(Long docId, Long userId) {
         return requireDoc(docId, userId, true);
@@ -395,11 +405,15 @@ public class DocumentService {
 
     /** 校验单篇文档的有效权限 */
     private Doc requireDoc(Long docId, Long userId, boolean write) {
-        Doc d = docRepo.findByIdAndDeletedFalse(docId)
-                .orElseThrow(() -> new ForbiddenException("文档不存在或无权访问：" + docId));
+        Doc d = liveDoc(docId);
         var role = access.require(d, userId);
         if (write && !role.canWrite()) throw new ForbiddenException("文档仅可查看");
         return d;
+    }
+
+    private Doc liveDoc(Long docId) {
+        return docRepo.findByIdAndDeletedFalse(docId)
+                .orElseThrow(() -> new ForbiddenException("文档不存在或无权访问：" + docId));
     }
 
     /** 同级排序号，从 1 开始 */
@@ -428,12 +442,12 @@ public class DocumentService {
      */
     private DocDto toDto(Doc d) {
         List<Doc> all = docRepo.findByWorkspaceIdAndDeletedFalseOrderBySortOrderAscIdAsc(d.getWorkspaceId());
-        return toDto(d, DocNumbers.of(all).get(d.getId()));
+        return toDto(d, DocNumbers.of(all).get(d.getId()), attachments.countByDocId(d.getId()));
     }
 
-    private DocDto toDto(Doc d, String number) {
+    private DocDto toDto(Doc d, String number, long attachmentCount) {
         return new DocDto(d.getId(), d.getWorkspaceId(), d.getParentId(),
-                d.getTitle(), number, d.getCollabKey(), d.getSortOrder(), d.getUpdatedAt());
+                d.getTitle(), number, d.getCollabKey(), d.getSortOrder(), d.getUpdatedAt(), attachmentCount);
     }
 
     private WorkspaceDto toDto(Workspace w, WorkspaceMember.Role role, long memberCount) {

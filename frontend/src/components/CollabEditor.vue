@@ -86,25 +86,7 @@ const previewImage = ref<{ src: string; title: string } | null>(null)
 
 /** 粘贴 / 拖入 / 选文件共用的上传状态提示 */
 const imageHint = ref('')
-/** 检测到 WPS/Word 本机图片时，从剪贴板路径里挖出的临时目录，展示给用户一键复制 */
-const localDirHint = ref('')
 const imageInput = ref<HTMLInputElement | null>(null)
-/** 修复 WPS/Word 粘贴的本机图片：选的是「文件夹」，按文件名匹配后批量上传 */
-const folderInput = ref<HTMLInputElement | null>(null)
-let pendingLocalNames = new Set<string>()
-/** 选过的文件夹里的图片按文件名缓存，之后粘贴同名本机图可自动匹配，不用重复选目录 */
-const localFileCache = new Map<string, File>()
-/**
- * WPS/Word 本机图片「文件名 → 服务器 URL」的持久映射。
- *
- * 为什么需要它：WPS 复制整篇图文时，剪贴板 HTML 里的 <img> 只有 file:///C:\...\wpsNNN.jpg
- * 这种本机路径引用，图片字节并不在剪贴板里；浏览器从 http 页面又不能读 file://。
- * 所以第一次必须让用户选一次目录，但之后不该再问 —— 选完就把整目录图片上传一次，
- * 映射存 IndexedDB，以后同名图片直接查表替换，刷新页面、WPS 清理临时文件都不受影响。
- */
-const localUrlMap = new Map<string, string>()
-let localUrlMapPromise: Promise<void> | null = null
-let imageMapDb: IDBDatabase | null = null
 let imageHintTimer = 0
 /** 选文件对话框是异步的，先记下图片要插到哪个位置 */
 let pendingImageFrom = 0
@@ -149,6 +131,7 @@ const emit = defineEmits<{
   (e: 'navigate', payload: { spaceId: number; docId: number; anchor: string }): void
   (e: 'access-lost'): void
   (e: 'authorized', canWrite: boolean): void
+  (e: 'attachments-uploaded', docId: number, count: number): void
 }>()
 const connected = ref(false)
 const peers = ref(0)
@@ -942,102 +925,6 @@ function showImageHint(text: string, duration = 2600) {
   imageHintTimer = duration > 0 ? window.setTimeout(() => (imageHint.value = ''), duration) : 0
 }
 
-/* ---------------- 本机图片文件名 → 服务器 URL 的持久映射（IndexedDB） ---------------- */
-
-function openImageMapDb(): Promise<IDBDatabase | null> {
-  if (imageMapDb) return Promise.resolve(imageMapDb)
-  return new Promise((resolve) => {
-    if (typeof indexedDB === 'undefined') {
-      resolve(null)
-      return
-    }
-    let req: IDBOpenDBRequest
-    try {
-      req = indexedDB.open('scofendoc-local-images', 1)
-    } catch {
-      resolve(null)
-      return
-    }
-    req.onupgradeneeded = () => {
-      const db = req.result
-      if (!db.objectStoreNames.contains('urlByName')) db.createObjectStore('urlByName')
-    }
-    req.onsuccess = () => {
-      imageMapDb = req.result
-      resolve(req.result)
-    }
-    req.onerror = () => resolve(null)
-  })
-}
-
-/** 懒加载一次：把已保存的映射读进内存，之后查表是同步的 */
-function ensureLocalUrlMap(): Promise<void> {
-  if (localUrlMapPromise) return localUrlMapPromise
-  localUrlMapPromise = (async () => {
-    const db = await openImageMapDb()
-    if (!db) return
-    await new Promise<void>((resolve) => {
-      try {
-        const tx = db.transaction('urlByName', 'readonly')
-        const req = tx.objectStore('urlByName').openCursor()
-        req.onsuccess = () => {
-          const cursor = req.result
-          if (cursor) {
-            localUrlMap.set(String(cursor.key), String(cursor.value))
-            cursor.continue()
-          }
-        }
-        tx.oncomplete = () => resolve()
-        tx.onerror = () => resolve()
-        tx.onabort = () => resolve()
-      } catch {
-        resolve()
-      }
-    })
-  })()
-  return localUrlMapPromise
-}
-
-/** 上传成功后记一笔，下次同名本机图片直接复用 */
-async function rememberImageUrls(entries: { name: string; url: string }[]): Promise<void> {
-  if (!entries.length) return
-  for (const { name, url } of entries) localUrlMap.set(name, url)
-  const db = await openImageMapDb()
-  if (!db) return
-  await new Promise<void>((resolve) => {
-    try {
-      const tx = db.transaction('urlByName', 'readwrite')
-      const store = tx.objectStore('urlByName')
-      for (const { name, url } of entries) store.put(url, name)
-      tx.oncomplete = () => resolve()
-      tx.onerror = () => resolve()
-      tx.onabort = () => resolve()
-    } catch {
-      resolve()
-    }
-  })
-}
-
-/**
- * 批量上传图片，返回 name → url。并发上传，单个失败不影响其它。
- * 只传还没映射过的文件，避免重复上传。
- */
-async function uploadImagesRemember(files: File[]): Promise<{ name: string; url: string }[]> {
-  const todo = files.filter((f) => f.type.startsWith('image/') && !localUrlMap.has(f.name))
-  if (!todo.length) return []
-  const results = await Promise.all(todo.map(async (file) => {
-    try {
-      return { name: file.name, url: (await api.uploadImage(file)).url }
-    } catch (err) {
-      console.error('[image] batch upload failed', (err as Error)?.message, file.name)
-      return null
-    }
-  }))
-  const ok = results.filter((r): r is { name: string; url: string } => !!r)
-  await rememberImageUrls(ok)
-  return ok
-}
-
 /** 网页里复制的图片常只有 text/html 里的 data URL，转成 File 走同一条上传链路 */
 function dataUrlToFile(dataUrl: string, name: string): File | null {
   const m = /^data:(image\/[a-zA-Z0-9.+-]+);base64,([\s\S]*)$/.exec(dataUrl)
@@ -1062,25 +949,23 @@ function dataUrlToFile(dataUrl: string, name: string): File | null {
  * 图片来源分三类：
  *   data: / blob: → 浏览器能直接拿到字节，转 File 上传
  *   http(s):      → 浏览器直抓会撞 CORS / 防盗链，交给后端 from-url 转存
- *   file:         → 浏览器读不到本机文件，先查持久映射 / 已选目录缓存，都没有才让用户选一次目录
+ *   file:         → 剪贴板只有本机路径，跳过图片并保留其替代文本
  *
- * @returns html=替换后的 HTML, uploaded=成功上传数, missing=缺原件的本机文件名, failed=上传失败数
+ * @returns html=替换后的 HTML, uploaded=成功上传数, skippedLocal=跳过的本机图片数, failed=上传失败数
  */
 async function resolvePastedImageUrls(html: string): Promise<{
   html: string
   uploaded: number
-  missing: string[]
+  skippedLocal: number
   failed: number
 }> {
-  // 首次粘贴时把之前保存的「文件名 → URL」读进内存；之后同名本机图不用再选目录
-  await ensureLocalUrlMap()
   const doc = new DOMParser().parseFromString(html, 'text/html')
   const images = Array.from(doc.querySelectorAll('img'))
   const jobs: Promise<{ img: HTMLImageElement; url: string | null }>[] = []
-  const missing = new Set<string>()
+  let skippedLocal = 0
 
   images.forEach((img, i) => {
-    const src = img.getAttribute('src') || ''
+    const src = img.getAttribute('src')?.trim() || ''
     if (!src) return
     // 已经是站内地址（存档文章 / 之前传过的图）就不重复上传
     if (src.startsWith('/scofendoc/files/') || src.startsWith('/files/')) return
@@ -1107,17 +992,10 @@ async function resolvePastedImageUrls(html: string): Promise<{
           return { img, url: null }
         }
       })())
-    } else if (src.startsWith('file:')) {
-      const name = localImageName(src)
-      const cachedUrl = localUrlMap.get(name)
-      if (cachedUrl) {
-        // 之前授权目录时已经传过这张，直接用站内 URL，全程无感
-        jobs.push(Promise.resolve({ img, url: cachedUrl }))
-      } else {
-        const file = localFileCache.get(name)
-        if (file) jobs.push(uploadOne(file))
-        else missing.add(name)
-      }
+    } else if (/^file:/i.test(src)) {
+      if (img.alt) img.replaceWith(doc.createTextNode(img.alt))
+      else img.remove()
+      skippedLocal++
     }
     // 其它相对路径/未知协议保持原样，不擅自改动
 
@@ -1143,7 +1021,7 @@ async function resolvePastedImageUrls(html: string): Promise<{
       failed++
     }
   }
-  return { html: doc.body.innerHTML, uploaded, failed, missing: [...missing] }
+  return { html: doc.body.innerHTML, uploaded, failed, skippedLocal }
 }
 
 /**
@@ -1312,6 +1190,7 @@ async function uploadAndInsertAttachments(files: File[], at: number) {
     showImageHint(`附件上传失败${firstError ? `：${firstError}` : '，请检查网络后重试'}`, 6000)
     return
   }
+  emit('attachments-uploaded', docId, ok.length)
   const ed = editor.value
   if (!ed) return // 上传期间切走了文档
   try {
@@ -1324,158 +1203,6 @@ async function uploadAndInsertAttachments(files: File[], at: number) {
   } catch (err) {
     console.error('[attachment] insert failed', (err as Error)?.stack || err)
     showImageHint('附件已上传，但插入正文失败，请重试', 4000)
-  }
-}
-
-/* ---------------- WPS / Word 本机图片修复 ---------------- */
-
-/** 从 file:///C:\...\wps122.jpg 这类地址里取文件名，兼容正斜杠和反斜杠 */
-function localImageName(src: string): string {
-  return decodeURIComponent((src.split(/[\\/]/).pop() || '').split(/[?#]/)[0])
-}
-
-/**
- * 从 file:///C:\...\ksohtml9896\wps122.jpg 里取出「图片所在文件夹」的 Windows 路径。
- * WPS 剪贴板里的路径可能是反斜杠、正斜杠或 URL 编码，这里统一成资源管理器能直接用的反斜杠形式。
- * 用户不知道临时目录在哪时，把这个路径复制去文件管理器地址栏（或文件对话框 Ctrl+L）即可直达。
- */
-function localImageDir(src: string): string {
-  let p = src.replace(/^file:\/\//i, '')
-  try {
-    p = decodeURIComponent(p)
-  } catch {
-    /* 非法百分号编码就按原样处理 */
-  }
-  p = p.replace(/[\\/]+/g, '\\').replace(/[?#].*$/, '')
-  const i = p.lastIndexOf('\\')
-  return i > 2 ? p.slice(0, i) : ''
-}
-
-/** 从一段 HTML 里挖出第一个 file:// 图片所在的目录（粘贴时用来提示用户） */
-function firstLocalDir(html: string): string {
-  const m = /<img[^>]+src=["'](file:[^"']+)["']/i.exec(html)
-  return m ? localImageDir(m[1]) : ''
-}
-
-/** 复制临时目录路径到剪贴板，供用户粘到文件管理器地址栏 */
-async function copyLocalDir() {
-  const text = localDirHint.value
-  if (!text) return
-  try {
-    await navigator.clipboard.writeText(text)
-    showImageHint('临时目录路径已复制，粘贴到文件夹地址栏回车即可打开', 3200)
-  } catch {
-    // 非安全上下文 / 无剪贴板权限时降级：选中文本让用户手动复制
-    window.prompt('复制这个路径，粘贴到文件夹地址栏回车即可打开：', text)
-  }
-}
-
-/** 扫出正文里所有指向本机磁盘的图片（WPS/Word 复制粘贴的典型产物） */
-function findLocalImages(): { pos: number; name: string }[] {
-  const ed = editor.value
-  if (!ed) return []
-  const found: { pos: number; name: string }[] = []
-  ed.state.doc.descendants((node, pos) => {
-    if (node.type.name !== 'image') return
-    const src = String(node.attrs?.src || '')
-    if (src.startsWith('file:')) found.push({ pos, name: localImageName(src) })
-  })
-  return found
-}
-
-/** 工具栏「修复图片」：本机图片若已在持久映射里就直接修，否则才让用户选一次目录 */
-async function openLocalImageRepair() {
-  const ed = editor.value
-  if (!ed || !props.editable) return
-  const locals = findLocalImages()
-  if (!locals.length) {
-    showImageHint('当前文档没有需要修复的本机图片', 3000)
-    return
-  }
-  await ensureLocalUrlMap()
-  // 之前授权过目录、且这些图片都记过 → 静默替换，不再打扰用户
-  if (locals.length && locals.every((item) => localUrlMap.has(item.name))) {
-    let replaced = 0
-    try {
-      const tr = ed.state.tr
-      ed.state.doc.descendants((node, pos) => {
-        if (node.type.name !== 'image') return
-        const src = String(node.attrs?.src || '')
-        if (!src.startsWith('file:')) return
-        const url = localUrlMap.get(localImageName(src))
-        if (url) {
-          tr.setNodeMarkup(pos, undefined, { ...node.attrs, src: url })
-          replaced++
-        }
-      })
-      if (replaced) ed.view.dispatch(tr)
-      showImageHint(`已用记住的图片自动修复 ${replaced} 张`, 3500)
-    } catch (err) {
-      console.error('[image] auto repair failed', (err as Error)?.stack || err)
-      showImageHint('自动修复失败，请重试', 4000)
-    }
-    return
-  }
-  pendingLocalNames = new Set(locals.map((item) => item.name))
-  folderInput.value?.click()
-}
-
-/**
- * 选中文件夹后：把整个目录的图片一次性上传并记入持久映射（只此一次），
- * 再用一次性 transaction 把正文里所有 file:// 地址换成服务器 URL。
- *
- * 为什么整目录传而不是只传正文引用的几张：WPS 临时目录常有一两百张，这次粘贴只用到一部分，
- * 但下次从同一篇文档复制就是另一批图。一次传完 + 记住映射，以后同名图片直接查表，不再弹目录。
- * 走协同通道替换，其他客户端同步看到。
- */
-async function onLocalFolderChange(event: Event) {
-  const input = event.target as HTMLInputElement
-  const wanted = pendingLocalNames
-  pendingLocalNames = new Set()
-  const all = Array.from(input.files ?? [])
-  input.value = ''
-  await ensureLocalUrlMap()
-  // 整个目录按文件名缓存（File 对象只在本次会话有效，持久靠下面的 URL 映射）
-  for (const file of all) {
-    if (file.type.startsWith('image/')) localFileCache.set(file.name, file)
-  }
-  const matched = all.filter((f) => wanted.has(f.name))
-  if (!matched.length && wanted.size) {
-    showImageHint(`所选文件夹里没有找到这 ${wanted.size} 张图片，请选 WPS 临时目录`, 5000)
-    return
-  }
-  localDirHint.value = '' // 目录已选，引导卡可以收起了
-  // 只传映射里还没有的；已传过的同名图片直接复用
-  const toUpload = all.filter((f) => f.type.startsWith('image/') && !localUrlMap.has(f.name))
-  showImageHint(`正在上传 ${toUpload.length} 张本机图片（仅此一次，以后自动识别）…`, 0)
-  await uploadImagesRemember(all)
-
-  const ed = editor.value
-  if (!ed) return
-  let replaced = 0
-  try {
-    const tr = ed.state.tr
-    ed.state.doc.descendants((node, pos) => {
-      if (node.type.name !== 'image') return
-      const src = String(node.attrs?.src || '')
-      if (!src.startsWith('file:')) return
-      const url = localUrlMap.get(localImageName(src))
-      if (url) {
-        tr.setNodeMarkup(pos, undefined, { ...node.attrs, src: url })
-        replaced++
-      }
-    })
-    if (replaced) ed.view.dispatch(tr)
-    const failed = findLocalImages().length
-    showImageHint(
-      failed
-        ? `已记住整目录图片，修复 ${replaced} 张；还有 ${failed} 张未找到（原件可能已被 WPS 清理）`
-        : `已记住整目录图片，修复 ${replaced} 张，以后粘贴不用再选目录`,
-      6000,
-    )
-  } catch (err) {
-    console.error('[image] repair failed', (err as Error)?.stack || err)
-    showImageHint('图片已上传，但替换正文失败，请重试', 4000)
   }
 }
 
@@ -1665,7 +1392,6 @@ onMounted(() => {
         if (/<img\b/i.test(html)) {
           event.preventDefault()
           void (async () => {
-            localDirHint.value = '' // 每次粘贴先清掉上一次的目录引导
             showImageHint('正在上传正文图片…', 0)
             const result = await resolvePastedImageUrls(html)
             const ed = editor.value
@@ -1673,19 +1399,15 @@ onMounted(() => {
             try {
               const pos = Math.min(Math.max(0, from), ed.state.doc.content.size)
               const end = Math.min(Math.max(pos, to), ed.state.doc.content.size)
-              ed.chain().focus().insertContentAt({ from: pos, to: end }, result.html).run()
+              if (result.html.trim()) {
+                ed.chain().focus().insertContentAt({ from: pos, to: end }, result.html).run()
+              }
 
               const parts: string[] = []
               if (result.uploaded) parts.push(`已上传 ${result.uploaded} 张`)
               if (result.failed) parts.push(`${result.failed} 张上传失败（保留原地址）`)
-              if (result.missing.length) {
-                parts.push(`${result.missing.length} 张本机图片待补`)
-                pendingLocalNames = new Set(result.missing)
-                // 不再盲目弹目录框：用户往往不知道 WPS 临时目录在哪。
-                // 把从剪贴板挖出来的路径展示成可复制卡片，用户复制去文件管理器就能直达。
-                localDirHint.value = firstLocalDir(html)
-              }
-              showImageHint(parts.length ? parts.join('，') : '已粘贴图文', result.missing.length ? 0 : 4000)
+              if (result.skippedLocal) parts.push(`已跳过 ${result.skippedLocal} 张仅有本机路径的图片`)
+              showImageHint(parts.length ? parts.join('，') : '已粘贴图文', 4000)
             } catch (err) {
               console.error('[paste] insert rich html failed', (err as Error)?.stack || err)
               showImageHint('图片已上传，但插入正文失败，请重试', 4000)
@@ -2021,12 +1743,6 @@ function onContentClick(e: MouseEvent) {
           @mousedown.prevent
           @click="pickAttachmentAtCursor"
         >📎</button>
-        <button
-          class="repair-img"
-          aria-label="修复图片"
-          title="修复图片：从 WPS / Word 粘贴的本机图片选一次文件夹即可批量上传"
-          @click="openLocalImageRepair"
-        >🖼</button>
 
         <span class="slash-tip">输入 / 插入区块</span>
       </template>
@@ -2046,17 +1762,6 @@ function onContentClick(e: MouseEvent) {
     <!-- 粘贴 / 拖入 / 选文件共用的上传反馈；上传完成或失败自动消失 -->
     <div v-if="imageHint" class="image-upload-hint">{{ imageHint }}</div>
 
-    <!-- WPS/Word 本机图片待补：把从剪贴板挖出的临时目录展示出来，用户不用自己找 -->
-    <div v-if="localDirHint" class="local-dir-card">
-      <div class="ldc-title">图片在 WPS 临时目录里，浏览器读不到。选一次后以后都不用再选：</div>
-      <div class="ldc-path" :title="localDirHint">{{ localDirHint }}</div>
-      <div class="ldc-actions">
-        <button @click="copyLocalDir">复制路径</button>
-        <button class="ldc-primary" @click="folderInput?.click()">选择该文件夹</button>
-      </div>
-      <div class="ldc-tip">在文件夹地址栏（或选择框 Ctrl+L）粘贴路径回车即可直达</div>
-    </div>
-
     <!-- 本地图片选择框：隐藏，由斜杠菜单 / ＋ 菜单里的「本地图片」触发 -->
     <input
       ref="imageInput"
@@ -2074,18 +1779,6 @@ function onContentClick(e: MouseEvent) {
       type="file"
       multiple
       @change="onAttachmentInputChange"
-    />
-
-    <!-- 修复 WPS/Word 本机图片：webkitdirectory 让用户选整个图片目录，                 -->
-    <!-- 前端按正文引用的文件名挑出对应图片上传，不会把临时目录里的图全塞进正文。       -->
-    <input
-      ref="folderInput"
-      class="image-file-input"
-      type="file"
-      webkitdirectory
-      directory
-      multiple
-      @change="onLocalFolderChange"
     />
 
     <!-- 单击正文配图放大：全屏预览层，Teleport 到 body，不影响编辑器布局 -->

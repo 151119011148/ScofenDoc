@@ -32,6 +32,11 @@ public class DocumentGovernanceController {
         return documents.settings(id, CurrentUser.id());
     }
 
+    @GetMapping("/docs/{id}/collaborator-candidates")
+    public List<DocumentGovernance.Candidate> candidates(@PathVariable Long id, @RequestParam String q) {
+        return documents.collaboratorCandidates(id, q, CurrentUser.id());
+    }
+
     @PostMapping("/docs/{id}/collaborators")
     @ResponseStatus(HttpStatus.NO_CONTENT)
     public void grant(@PathVariable Long id, @RequestBody Grant body) {

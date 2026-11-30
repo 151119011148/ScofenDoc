@@ -1,9 +1,9 @@
 <script setup lang="ts">
 import { onMounted, ref } from 'vue'
 import ModalShell from './ModalShell.vue'
-import { api, type DocSharing, type DocShareRole, type DocVersion, type SharedDoc, type TrashEntry } from '../api'
+import { api, type DocVersion, type SharedDoc, type TrashEntry } from '../api'
 
-export type GovernanceMode = 'sharing' | 'versions' | 'trash' | 'shared' | 'redeem'
+export type GovernanceMode = 'versions' | 'trash' | 'shared' | 'redeem'
 
 const props = defineProps<{
   mode: GovernanceMode
@@ -18,17 +18,12 @@ const emit = defineEmits<{
   changed: [id: number]
 }>()
 
-const titles = { sharing: '文档分享', versions: '版本历史', trash: '空间回收站', shared: '分享给我的文档', redeem: '打开分享文档' }
+const titles = { versions: '版本历史', trash: '空间回收站', shared: '分享给我的文档', redeem: '打开分享文档' }
 const labels = { VIEWER: '可阅读', EDITOR: '可编辑', MANAGER: '可管理', OWNER: '所有者' }
-const sharing = ref<DocSharing>()
 const versions = ref<DocVersion[]>([])
 const trash = ref<TrashEntry[]>([])
 const shared = ref<SharedDoc[]>([])
-const username = ref('')
-const role = ref<DocShareRole>('VIEWER')
-const hours = ref(168)
 const password = ref('')
-const link = ref('')
 const snapshotName = ref('')
 const selected = ref<DocVersion>()
 const preview = ref<{ text: string; truncated: boolean }>()
@@ -49,7 +44,6 @@ async function run(action: () => Promise<void>) {
 }
 
 async function load() {
-  if (props.mode === 'sharing') sharing.value = await api.docSharing(props.docId!)
   if (props.mode === 'versions') versions.value = await api.docVersions(props.docId!)
   if (props.mode === 'trash') trash.value = await api.trash(props.workspaceId!)
   if (props.mode === 'shared') shared.value = await api.sharedDocs()
@@ -58,21 +52,6 @@ async function load() {
 async function redeem() {
   const { id } = await api.redeemDocLink(props.linkToken!, password.value)
   emit('open', id)
-}
-
-async function grant() {
-  await api.grantDoc(props.docId!, username.value, role.value)
-  username.value = ''
-  await load()
-}
-
-async function createLink() {
-  const { token } = await api.createDocLink(props.docId!, hours.value, password.value)
-  const url = new URL(location.pathname, location.origin)
-  url.hash = new URLSearchParams({ share: token }).toString()
-  link.value = url.href
-  password.value = ''
-  await load()
 }
 
 async function inspect(version: DocVersion) {
@@ -113,35 +92,7 @@ onMounted(() => run(load))
     <div class="governance">
       <p v-if="error" class="governance-error" role="alert">{{ error }}</p>
 
-      <template v-if="mode === 'sharing'">
-        <p>文档授权叠加在空间权限上。协作者只能访问获授权的文档。</p>
-        <form @submit.prevent="run(grant)">
-          <input v-model="username" required placeholder="账号用户名" aria-label="账号用户名" />
-          <select v-model="role" aria-label="文档权限">
-            <option value="VIEWER">可阅读</option><option value="EDITOR">可编辑</option>
-            <option value="MANAGER">可管理</option>
-          </select>
-          <button :disabled="busy">添加或更新</button>
-        </form>
-        <div v-for="member in sharing?.collaborators" :key="member.userId" class="governance-row">
-          <span>{{ member.username }} · {{ labels[member.role] }}</span>
-          <button :disabled="busy" @click="run(async () => { await api.revokeDoc(docId!, member.userId); await load() })">移除</button>
-        </div>
-        <h4>只读链接</h4>
-        <p>打开链接需要登录。链接到期或撤销后，通过它取得的阅读权限会失效。</p>
-        <form @submit.prevent="run(createLink)">
-          <label>有效小时 <input v-model.number="hours" required type="number" min="1" max="720" /></label>
-          <input v-model="password" type="password" placeholder="可选密码" aria-label="链接密码" autocomplete="new-password" />
-          <button :disabled="busy">生成链接</button>
-        </form>
-        <label v-if="link">请保存新链接 <input :value="link" readonly @focus="($event.target as HTMLInputElement).select()" /></label>
-        <div v-for="item in sharing?.links" :key="item.id" class="governance-row">
-          <span>{{ date(item.expiresAt) }} 到期{{ item.passwordRequired ? ' · 需要密码' : '' }}</span>
-          <button :disabled="busy" @click="run(async () => { await api.revokeDocLink(docId!, item.id); link = ''; await load() })">撤销</button>
-        </div>
-      </template>
-
-      <form v-else-if="mode === 'redeem'" @submit.prevent="run(redeem)">
+      <form v-if="mode === 'redeem'" @submit.prevent="run(redeem)">
         <input v-model="password" type="password" placeholder="链接密码（如有）" aria-label="链接密码" />
         <button :disabled="busy">打开文档</button>
       </form>

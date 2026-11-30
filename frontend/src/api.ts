@@ -24,6 +24,7 @@ export interface Doc {
   collabKey: string
   sortOrder: number
   updatedAt: string
+  attachmentCount?: number
 }
 
 export type DocShareRole = 'VIEWER' | 'EDITOR' | 'MANAGER'
@@ -31,10 +32,12 @@ export interface DocPermissions { canWrite: boolean; canManage: boolean }
 export interface DocVersion { id: string; name: string; kind: string; createdAt: string }
 export interface SharedDoc { id: number; title: string; role: DocShareRole | 'OWNER' }
 export interface TrashEntry { id: number; parentId: number | null; title: string; deletedAt: string; cleanupPending: boolean }
+export interface ShareCandidate { userId: number; username: string; displayName: string }
 export interface DocSharing {
-  collaborators: { userId: number; username: string; role: DocShareRole }[]
+  collaborators: (ShareCandidate & { role: DocShareRole })[]
   links: { id: number; expiresAt: string; passwordRequired: boolean }[]
 }
+export interface AttachmentFile { id: number; name: string; size: number }
 
 /** 搜索结果 / 最近文档条目：比 Doc 多带空间名，方便跨空间展示 */
 export interface DocHit {
@@ -267,6 +270,8 @@ export const api = {
   docPermissions: (id: number) => request<DocPermissions>(`/docs/${id}/permissions`),
   sharedDocs: () => request<SharedDoc[]>('/docs/shared'),
   docSharing: (id: number) => request<DocSharing>(`/docs/${id}/sharing`),
+  collaboratorCandidates: (id: number, query: string, signal?: AbortSignal) =>
+    request<ShareCandidate[]>(`/docs/${id}/collaborator-candidates?q=${encodeURIComponent(query)}`, { signal }),
   grantDoc: (id: number, username: string, role: DocShareRole) =>
     request<void>(`/docs/${id}/collaborators`, { method: 'POST', body: JSON.stringify({ username, role }) }),
   revokeDoc: (id: number, user: number) =>
@@ -307,8 +312,11 @@ export const api = {
    * 正文附件：上传到指定文档，返回 id / 原始文件名 / 大小（正文节点只存这些，不存字节）。
    * 同样走裸二进制：multipart 在部分网络环境下会被中途 RST。文件名放 query（encodeURIComponent）。
    */
+  docAttachments: (docId: number, signal?: AbortSignal) =>
+    request<{ canUpload: boolean; files: AttachmentFile[] }>(`/docs/${docId}/attachments`, { signal }),
+
   uploadAttachment: (file: File, docId: number) =>
-    request<{ id: number; name: string; size: number; url: string }>(
+    request<AttachmentFile & { url: string }>(
       `/attachments/raw?docId=${docId}&name=${encodeURIComponent(file.name)}`,
       { method: 'POST', body: file },
     ),

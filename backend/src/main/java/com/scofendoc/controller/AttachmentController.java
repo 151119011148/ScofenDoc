@@ -22,6 +22,7 @@ import java.nio.file.StandardCopyOption;
 import java.time.LocalDate;
 import java.time.format.DateTimeFormatter;
 import java.util.Locale;
+import java.util.List;
 import java.util.Map;
 import java.util.Set;
 import java.util.UUID;
@@ -63,6 +64,18 @@ public class AttachmentController {
         this.repo = repo;
         this.documents = documents;
         this.transactions = transactions;
+    }
+
+    public record FileItem(Long id, String name, long size) {}
+    public record DocumentFiles(boolean canUpload, List<FileItem> files) {}
+
+    @GetMapping("/api/docs/{docId}/attachments")
+    public DocumentFiles list(@PathVariable Long docId) {
+        boolean canUpload = documents.requireDocRole(docId, CurrentUser.id()).canWrite();
+        var files = repo.findByDocIdOrderByIdDesc(docId).stream()
+                .map(a -> new FileItem(a.getId(), a.getOriginalName(), a.getSizeBytes()))
+                .toList();
+        return new DocumentFiles(canUpload, files);
     }
 
     /**

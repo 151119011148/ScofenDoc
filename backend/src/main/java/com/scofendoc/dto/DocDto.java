@@ -18,6 +18,7 @@ public record DocDto(
         String number,
         String collabKey,
         int sortOrder,
-        LocalDateTime updatedAt
+        LocalDateTime updatedAt,
+        long attachmentCount
 ) {
 }

@@ -1,6 +1,7 @@
 <script setup lang="ts">
 import { computed, nextTick, onBeforeUnmount, onMounted, ref, watch } from 'vue'
 import type { Doc } from '../api'
+import DocumentAttachments from './DocumentAttachments.vue'
 
 const props = defineProps<{
   docs: Doc[]
@@ -9,6 +10,7 @@ const props = defineProps<{
   disabled?: boolean
   /** 只读（空间角色为 VIEWER）：隐藏写操作入口，也禁用拖拽与双击改名 */
   readonly?: boolean
+  attachmentRevisions?: Record<number, number>
 }>()
 
 const emit = defineEmits<{
@@ -17,6 +19,9 @@ const emit = defineEmits<{
   (e: 'rename', doc: Doc, title: string): void
   (e: 'remove', doc: Doc): void
   (e: 'remove-many', docs: Doc[]): void
+  (e: 'share', doc: Doc): void
+  (e: 'attachments-loaded', docId: number, count: number): void
+  (e: 'attachments-uploaded', docId: number, count: number): void
   /** 拖拽落位：docs 为被拖的一组文档（单选时就是一篇），按树内顺序排列 */
   (e: 'move', payload: { docs: Doc[]; parentId: number | null; index: number | null }): void
 }>()
@@ -42,6 +47,7 @@ const childMap = computed(() => {
 })
 
 const expanded = ref<Set<number>>(new Set())
+const attachmentDocId = ref<number | null>(null)
 const hasInitExpand = ref(false)
 
 // 拍平成带深度的行，配合展开状态渲染（比递归组件更直观可控）
@@ -74,6 +80,10 @@ function toggle(id: number) {
   const next = new Set(expanded.value)
   next.has(id) ? next.delete(id) : next.add(id)
   expanded.value = next
+}
+
+function toggleAttachments(id: number) {
+  attachmentDocId.value = attachmentDocId.value === id ? null : id
 }
 
 // 选中一个尚未展开的父节点时自动展开，省一次点击
@@ -459,10 +469,10 @@ const MENU_PAD = 8
 let menuOpenedAt = 0
 
 function showMenu(doc: Doc, x: number, y: number) {
-  if (props.readonly || props.disabled || editingId.value !== null) return
+  if (props.disabled || editingId.value !== null) return
   // 右键的行在多选内 → 菜单作用于整批；否则清掉遗留多选，只针对这一篇
   const batch =
-    selectedIds.value.has(doc.id) && selectedIds.value.size > 1
+    !props.readonly && selectedIds.value.has(doc.id) && selectedIds.value.size > 1
       ? rows.value.filter((r) => selectedIds.value.has(r.doc.id)).map((r) => r.doc)
       : null
   if (!batch) clearSelection()
@@ -482,8 +492,7 @@ function showMenu(doc: Doc, x: number, y: number) {
 }
 
 function onRowContextMenu(e: MouseEvent, doc: Doc) {
-  // 只读空间保留浏览器原生菜单，方便复制文字
-  if (props.readonly || props.disabled || editingId.value !== null) return
+  if (props.disabled || editingId.value !== null) return
   e.preventDefault()
   e.stopPropagation()
   showMenu(doc, e.clientX, e.clientY)
@@ -500,10 +509,16 @@ function closeMenu() {
   menu.value = null
 }
 
-function onMenuPick(action: 'child' | 'rename' | 'remove') {
+function onMenuPick(action: 'child' | 'rename' | 'remove' | 'attachments' | 'share') {
   const m = menu.value
   if (!m) return
   closeMenu()
+  if (action === 'attachments') {
+    attachmentDocId.value = m.doc.id
+    return
+  }
+  if (action === 'share') return emit('share', m.doc)
+  if (props.readonly) return
   if (action === 'child') return emit('create-child', m.doc)
   if (action === 'rename') return startRename(m.doc)
   if (m.batch) return emit('remove-many', m.batch)
@@ -543,74 +558,93 @@ onBeforeUnmount(() => {
       <button class="batch-btn" title="取消选择" @click="clearSelection">取消</button>
     </div>
 
-    <div
-      v-for="row in rows"
-      :key="row.doc.id"
-      :data-doc-id="row.doc.id"
-      :class="[
-        'tree-row',
-        {
-          active: row.doc.id === currentId,
-          selected: selectedIds.has(row.doc.id),
-          // 刚从屏幕外滚过来：闪一下再落回高亮色，视线能跟上
-          locating: row.doc.id === locateId,
-          'menu-open': menu?.doc.id === row.doc.id,
-          dragging: dragIds.includes(row.doc.id),
-          'drop-before': dropId === row.doc.id && dropZone === 'before',
-          'drop-after': dropId === row.doc.id && dropZone === 'after',
-          'drop-inside': dropId === row.doc.id && dropZone === 'inside',
-          // 收起（还有子文档没展开）：三角常驻，一眼看出这层被收起来了
-          collapsed: row.hasChildren && !expanded.has(row.doc.id),
-        },
-      ]"
-      :style="{ paddingLeft: 8 + row.depth * 14 + 'px' }"
-      :draggable="editingId === null && !readonly"
-      @dragstart="onDragStart($event, row.doc)"
-      @dragover="onDragOver($event, row.doc)"
-      @dragleave="onDragLeave(row.doc)"
-      @drop="onDrop($event, row.doc)"
-      @click="onRowClick($event, row.doc)"
-      @dblclick="!readonly && startRename(row.doc)"
-      @contextmenu="onRowContextMenu($event, row.doc)"
-    >
-      <!-- 折叠三角：样式与「文章大纲」一致 —— 蓝色、悬停才出现、收起后常驻。
-           槽位始终占着（叶子行用同宽的 .placeholder），所以出现/消失不会挤动标题 -->
-      <button
-        v-if="row.hasChildren"
-        class="twist"
-        :class="{ open: expanded.has(row.doc.id) }"
-        type="button"
-        :title="expanded.has(row.doc.id) ? `折叠「${row.doc.title}」` : `展开「${row.doc.title}」`"
-        :aria-label="expanded.has(row.doc.id) ? `折叠「${row.doc.title}」` : `展开「${row.doc.title}」`"
-        :aria-expanded="expanded.has(row.doc.id)"
-        @click.stop="toggle(row.doc.id)"
-        @dblclick.stop
-      />
-      <span v-else class="twist placeholder" aria-hidden="true" />
+    <template v-for="row in rows" :key="row.doc.id">
+      <div
+        :data-doc-id="row.doc.id"
+        :class="[
+          'tree-row',
+          {
+            active: row.doc.id === currentId,
+            selected: selectedIds.has(row.doc.id),
+            // 刚从屏幕外滚过来：闪一下再落回高亮色，视线能跟上
+            locating: row.doc.id === locateId,
+            'menu-open': menu?.doc.id === row.doc.id,
+            dragging: dragIds.includes(row.doc.id),
+            'drop-before': dropId === row.doc.id && dropZone === 'before',
+            'drop-after': dropId === row.doc.id && dropZone === 'after',
+            'drop-inside': dropId === row.doc.id && dropZone === 'inside',
+            // 收起（还有子文档没展开）：三角常驻，一眼看出这层被收起来了
+            collapsed: row.hasChildren && !expanded.has(row.doc.id),
+          },
+        ]"
+        :style="{ paddingLeft: 8 + row.depth * 14 + 'px' }"
+        :draggable="editingId === null && !readonly"
+        @dragstart="onDragStart($event, row.doc)"
+        @dragover="onDragOver($event, row.doc)"
+        @dragleave="onDragLeave(row.doc)"
+        @drop="onDrop($event, row.doc)"
+        @click="onRowClick($event, row.doc)"
+        @dblclick="!readonly && startRename(row.doc)"
+        @contextmenu="onRowContextMenu($event, row.doc)"
+      >
+        <!-- 折叠三角：样式与「文章大纲」一致 —— 蓝色、悬停才出现、收起后常驻。
+             槽位始终占着（叶子行用同宽的 .placeholder），所以出现/消失不会挤动标题 -->
+        <button
+          v-if="row.hasChildren"
+          class="twist"
+          :class="{ open: expanded.has(row.doc.id) }"
+          type="button"
+          :title="expanded.has(row.doc.id) ? `折叠「${row.doc.title}」` : `展开「${row.doc.title}」`"
+          :aria-label="expanded.has(row.doc.id) ? `折叠「${row.doc.title}」` : `展开「${row.doc.title}」`"
+          :aria-expanded="expanded.has(row.doc.id)"
+          @click.stop="toggle(row.doc.id)"
+          @dblclick.stop
+        />
+        <span v-else class="twist placeholder" aria-hidden="true" />
 
-      <span class="doc-icon">📄</span>
+        <span class="doc-icon">📄</span>
 
-      <!-- 章节号由后端按层级派生：拖动改层级/顺序后重新拉列表就会自动重算 -->
-      <span v-if="row.doc.number" class="doc-no tree-no">{{ row.doc.number }}</span>
+        <!-- 章节号由后端按层级派生：拖动改层级/顺序后重新拉列表就会自动重算 -->
+        <span v-if="row.doc.number" class="doc-no tree-no">{{ row.doc.number }}</span>
 
-      <input
-        v-if="editingId === row.doc.id"
-        v-model="editingTitle"
-        class="rename-input"
-        @click.stop
-        @keyup.enter="commitRename"
-        @keyup.esc="cancelRename"
-        @blur="commitRename"
-      />
-      <span v-else class="title" :title="row.doc.title">{{ row.doc.title }}</span>
+        <input
+          v-if="editingId === row.doc.id"
+          v-model="editingTitle"
+          class="rename-input"
+          @click.stop
+          @keyup.enter="commitRename"
+          @keyup.esc="cancelRename"
+          @blur="commitRename"
+        />
+        <span v-else class="title" :title="row.doc.title">{{ row.doc.title }}</span>
 
-      <!-- 桌面端操作都收进右键菜单，行内只在窄屏留一个「⋯」 -->
-      <span v-if="!readonly" class="actions" @click.stop>
-        <button class="more" title="更多操作（桌面右键同效）" @click="onMoreClick($event, row.doc)">
-          ⋯
-        </button>
-      </span>
-    </div>
+        <span class="actions" :class="{ 'has-files': row.doc.attachmentCount || attachmentDocId === row.doc.id }" @click.stop @dblclick.stop>
+          <button
+            class="tree-file-toggle"
+            type="button"
+            :title="`附件${row.doc.attachmentCount ? '（' + row.doc.attachmentCount + '）' : ''}`"
+            :aria-label="`「${row.doc.title}」的附件`"
+            :aria-expanded="attachmentDocId === row.doc.id"
+            @click="toggleAttachments(row.doc.id)"
+          >📎<span v-if="row.doc.attachmentCount">{{ row.doc.attachmentCount }}</span></button>
+          <button class="more" type="button" title="更多操作" aria-label="更多文档操作" @click="onMoreClick($event, row.doc)">
+            ⋯
+          </button>
+        </span>
+      </div>
+      <div
+        v-if="attachmentDocId === row.doc.id"
+        class="tree-files"
+        :style="{ marginLeft: `min(${22 + row.depth * 14}px, 38%)` }"
+      >
+        <DocumentAttachments
+          :doc-id="row.doc.id"
+          :revision="attachmentRevisions?.[row.doc.id]"
+          @loaded="(id, count) => emit('attachments-loaded', id, count)"
+          @uploaded="(id, count) => emit('attachments-uploaded', id, count)"
+        />
+      </div>
+    </template>
 
     <div v-if="rows.length === 0" class="tree-empty">这个空间还没有文档</div>
 
@@ -641,14 +675,20 @@ onBeforeUnmount(() => {
           <span v-if="!menu.batch && menu.doc.number" class="doc-no ctx-no">{{ menu.doc.number }}</span>
           {{ menu.batch ? `已选 ${menu.batch.length} 篇` : menu.doc.title }}
         </div>
-        <button class="ctx-item" @click="onMenuPick('child')">
+        <button v-if="!menu.batch" class="ctx-item" @click="onMenuPick('attachments')">
+          <span class="k">📎</span>附件
+        </button>
+        <button v-if="!menu.batch" class="ctx-item" @click="onMenuPick('share')">
+          <span class="k">↗</span>分享
+        </button>
+        <button v-if="!readonly && !menu.batch" class="ctx-item" @click="onMenuPick('child')">
           <span class="k">＋</span>新建子文档
         </button>
-        <button class="ctx-item" @click="onMenuPick('rename')">
+        <button v-if="!readonly && !menu.batch" class="ctx-item" @click="onMenuPick('rename')">
           <span class="k">✎</span>重命名
         </button>
-        <div class="ctx-sep" />
-        <button class="ctx-item danger" @click="onMenuPick('remove')">
+        <div v-if="!readonly" class="ctx-sep" />
+        <button v-if="!readonly" class="ctx-item danger" @click="onMenuPick('remove')">
           <span class="k">🗑</span>{{ menu.batch ? `删除所选 ${menu.batch.length} 篇` : '删除' }}
         </button>
       </div>

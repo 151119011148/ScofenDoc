@@ -45,7 +45,8 @@ public class DocumentGovernance {
         this.collab = collab;
     }
 
-    public record Grant(Long userId, String username, String role) {}
+    public record Grant(Long userId, String username, String displayName, String role) {}
+    public record Candidate(Long userId, String username, String displayName) {}
     public record Link(Long id, Instant expiresAt, boolean passwordRequired) {}
     public record SharedDoc(Long id, String title, String role) {}
     public record ShareSettings(List<Grant> collaborators, List<Link> links) {}
@@ -58,13 +59,32 @@ public class DocumentGovernance {
     public ShareSettings settings(Long id, Long actor) {
         requireManager(liveDoc(id), actor);
         var grants = jdbc.query("""
-                SELECT u.id,u.username,c.access_role FROM doc_collaborator c JOIN app_user u ON c.user_id=u.id
+                SELECT u.id,u.username,u.display_name,c.access_role FROM doc_collaborator c JOIN app_user u ON c.user_id=u.id
                 WHERE c.doc_id=? ORDER BY u.username
-                """, (r, n) -> new Grant(r.getLong(1), r.getString(2), r.getString(3)), id);
+                """, (r, n) -> new Grant(r.getLong(1), r.getString(2), r.getString(3), r.getString(4)), id);
         var links = jdbc.query("""
                 SELECT id,expires_at,password_hash IS NOT NULL FROM doc_share_link WHERE doc_id=? ORDER BY id DESC
                 """, (r, n) -> new Link(r.getLong(1), r.getTimestamp(2).toInstant(), r.getBoolean(3)), id);
         return new ShareSettings(grants, links);
+    }
+
+    public List<Candidate> collaboratorCandidates(Long id, String query, Long actor) {
+        Doc doc = liveDoc(id);
+        requireManager(doc, actor);
+        String term = query == null ? "" : query.strip();
+        if (term.isEmpty() || term.length() > 64) return List.of();
+        return jdbc.query("""
+                SELECT u.id,u.username,u.display_name FROM app_user u
+                WHERE u.id <> ? AND (u.username = ? OR (
+                    (EXISTS (SELECT 1 FROM doc_collaborator c WHERE c.doc_id=? AND c.user_id=u.id)
+                        OR EXISTS (SELECT 1 FROM workspace_member target
+                            JOIN workspace_member caller ON target.workspace_id=caller.workspace_id
+                            WHERE target.workspace_id=? AND target.user_id=u.id AND caller.user_id=?))
+                    AND (LEFT(u.username, CHAR_LENGTH(?))=? OR LEFT(u.display_name, CHAR_LENGTH(?))=?)
+                ))
+                ORDER BY (u.username=?) DESC, u.username LIMIT 12
+                """, (r, n) -> new Candidate(r.getLong(1), r.getString(2), r.getString(3)),
+                actor, term, id, doc.getWorkspaceId(), actor, term, term, term, term, term);
     }
 
     @Transactional

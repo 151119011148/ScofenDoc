@@ -13,6 +13,9 @@ import CreateSpaceModal from './components/CreateSpaceModal.vue'
 import MembersModal from './components/MembersModal.vue'
 import FindReplacePanel from './components/FindReplacePanel.vue'
 import DocumentGovernanceModal, { type GovernanceMode } from './components/DocumentGovernanceModal.vue'
+import DocumentShareModal from './components/DocumentShareModal.vue'
+import DocumentAttachments from './components/DocumentAttachments.vue'
+import ModalShell from './components/ModalShell.vue'
 import type { Editor } from '@tiptap/core'
 import {
   api,
@@ -56,6 +59,9 @@ const docPermissions = ref<DocPermissions | null>(null)
 const sharedMode = ref(false)
 const shareToken = ref(new URLSearchParams(location.hash.slice(1)).get('share') || '')
 const governance = ref<GovernanceMode>()
+const shareTarget = ref<Doc>()
+const showAttachments = ref(false)
+const attachmentRevisions = ref<Record<number, number>>({})
 let collabRequest = 0
 let lastAccessRefresh = 0
 let lastAccessDoc: number | null = null
@@ -462,6 +468,9 @@ const breadcrumb = computed(() => {
 function resetState() {
   ++collabRequest
   governance.value = undefined
+  shareTarget.value = undefined
+  showAttachments.value = false
+  attachmentRevisions.value = {}
   sharedMode.value = false
   workspaces.value = []
   docs.value = []
@@ -626,7 +635,9 @@ async function refreshCurrentDoc() {
 
 function onCollabAccessLost() {
   collabWrite.value = false
-  if (governance.value === 'sharing' || governance.value === 'versions') governance.value = undefined
+  if (governance.value === 'versions') governance.value = undefined
+  if (shareTarget.value?.id === currentDocId.value) shareTarget.value = undefined
+  showAttachments.value = false
   const now = Date.now()
   if (lastAccessDoc === currentDocId.value && now - lastAccessRefresh < 5000) {
     collabToken.value = ''
@@ -658,6 +669,22 @@ async function onGovernanceChanged(id: number) {
   if (governance.value === 'trash') {
     if (currentSpaceId.value) await loadDocs(currentSpaceId.value, id).catch(showError)
   } else if (currentDocId.value === id) await refreshCurrentDoc()
+}
+
+function openDocumentShare(doc: Doc) {
+  closeNav()
+  shareTarget.value = doc
+}
+
+function updateAttachmentCount(id: number, count: number) {
+  const doc = docs.value.find(item => item.id === id)
+  if (doc && doc.attachmentCount !== count) doc.attachmentCount = count
+}
+
+function onAttachmentsUploaded(id: number, count: number) {
+  const doc = docs.value.find(item => item.id === id)
+  if (doc) updateAttachmentCount(id, (doc.attachmentCount ?? 0) + count)
+  attachmentRevisions.value[id] = (attachmentRevisions.value[id] ?? 0) + 1
 }
 
 /* ---------- 交互 ---------- */
@@ -1229,7 +1256,8 @@ watch(
 // 切文档 / 切视图时收起面板：命中位置属于上一份正文，留着会跳到错误的地方
 watch([currentDocId, view], () => {
   findOpen.value = false
-  if (governance.value === 'versions' || governance.value === 'sharing') governance.value = undefined
+  if (governance.value === 'versions') governance.value = undefined
+  showAttachments.value = false
 })
 
 watch(error, (v) => {
@@ -1313,9 +1341,13 @@ boot()
             :current-id="currentDocId"
             :disabled="moving"
             :readonly="!canWrite"
+            :attachment-revisions="attachmentRevisions"
             @select="selectDoc"
             @create-child="createDoc($event.id)"
             @rename="renameDoc"
+            @share="openDocumentShare"
+            @attachments-loaded="updateAttachmentCount"
+            @attachments-uploaded="onAttachmentsUploaded"
             @remove="removeDoc"
             @remove-many="removeManyDocs"
             @move="moveDocs"
@@ -1442,7 +1474,10 @@ boot()
                   👥 成员 {{ currentSpace?.memberCount ?? 0 }}
                 </button>
                 <button v-if="canWrite" @click="createDoc(currentDoc.id)">＋ 子文档</button>
-                <button v-if="docPermissions?.canManage" @click="governance = 'sharing'">分享</button>
+                <button v-if="docPermissions" @click="openDocumentShare(currentDoc)">分享</button>
+                <button v-if="docPermissions" @click="showAttachments = true">
+                  附件<span v-if="currentDoc.attachmentCount"> {{ currentDoc.attachmentCount }}</span>
+                </button>
                 <button v-if="canEditDoc" @click="governance = 'versions'">版本历史</button>
               </div>
             </div>
@@ -1467,6 +1502,7 @@ boot()
               @navigate="onNavigate"
               @access-lost="onCollabAccessLost"
               @authorized="collabWrite = $event"
+              @attachments-uploaded="onAttachmentsUploaded"
             />
           </template>
 
@@ -1485,6 +1521,16 @@ boot()
     </div>
 
     <!-- 弹窗 -->
+    <DocumentShareModal v-if="shareTarget" :key="shareTarget.id" :doc="shareTarget" @close="shareTarget = undefined" />
+    <ModalShell v-if="showAttachments && currentDoc" title="文档附件" :subtitle="currentDoc.title" @close="showAttachments = false">
+      <DocumentAttachments
+        :key="currentDoc.id"
+        :doc-id="currentDoc.id"
+        :revision="attachmentRevisions[currentDoc.id]"
+        @loaded="updateAttachmentCount"
+        @uploaded="onAttachmentsUploaded"
+      />
+    </ModalShell>
     <DocumentGovernanceModal
       v-if="governance"
       :key="governance + ':' + currentDocId"
