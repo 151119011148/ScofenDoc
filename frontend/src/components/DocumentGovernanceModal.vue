@@ -1,6 +1,7 @@
 <script setup lang="ts">
 import { onMounted, ref } from 'vue'
 import ModalShell from './ModalShell.vue'
+import DocumentPreview from './DocumentPreview.vue'
 import { api, type DocVersion, type SharedDoc, type TrashEntry } from '../api'
 
 export type GovernanceMode = 'versions' | 'trash' | 'shared' | 'redeem'
@@ -26,7 +27,8 @@ const shared = ref<SharedDoc[]>([])
 const password = ref('')
 const snapshotName = ref('')
 const selected = ref<DocVersion>()
-const preview = ref<{ text: string; truncated: boolean }>()
+const preview = ref<Awaited<ReturnType<typeof api.previewVersion>>>()
+const comparison = ref<{ before: string; after: string }>()
 const error = ref('')
 const busy = ref(false)
 
@@ -57,8 +59,26 @@ async function redeem() {
 async function inspect(version: DocVersion) {
   selected.value = undefined
   preview.value = undefined
+  comparison.value = undefined
   preview.value = await api.previewVersion(props.docId!, version.id)
   selected.value = version
+}
+
+async function comparePrevious() {
+  if (!selected.value || !preview.value) return
+  const previous = versions.value[versions.value.findIndex(v => v.id === selected.value?.id) + 1]
+  if (!previous) return
+  const old = (await api.previewVersion(props.docId!, previous.id)).text
+  const current = preview.value.text
+  let prefix = 0
+  while (prefix < Math.min(old.length, current.length) && old[prefix] === current[prefix]) prefix++
+  let oldEnd = old.length
+  let currentEnd = current.length
+  while (oldEnd > prefix && currentEnd > prefix && old[oldEnd - 1] === current[currentEnd - 1]) {
+    oldEnd--
+    currentEnd--
+  }
+  comparison.value = { before: old.slice(prefix, oldEnd), after: current.slice(prefix, currentEnd) }
 }
 
 function restoreVersion() {
@@ -104,13 +124,22 @@ onMounted(() => run(load))
         </form>
         <p v-if="!busy && !versions.length">还没有版本。</p>
         <div v-for="version in versions" :key="version.id" class="governance-row">
-          <span>{{ version.name }} · {{ date(version.createdAt) }}</span>
+          <span>{{ version.name }} · {{ date(version.createdAt) }}<template v-if="version.actorName"> · {{ version.actorName }}</template></span>
           <button :disabled="busy" @click="run(() => inspect(version))">预览</button>
         </div>
         <div v-if="selected && preview">
           <h4>{{ selected.name }} · 正文预览</h4>
-          <pre>{{ preview.text || '此版本没有可预览的文字。' }}</pre>
-          <p v-if="preview.truncated">预览已截断。</p>
+          <DocumentPreview v-if="preview.state" :key="selected.id" :doc-id="docId!" :version="selected.id" :state="preview.state" />
+          <pre v-else>{{ preview.text || '此版本没有可预览的文字。' }}</pre>
+          <p v-if="preview.truncated && !preview.state">纯文本预览已截断。</p>
+          <button v-if="versions[versions.findIndex(v => v.id === selected?.id) + 1]" type="button" :disabled="busy" @click="run(comparePrevious)">与上一条比较文字</button>
+          <section v-if="comparison" class="version-diff">
+            <template v-if="comparison.before || comparison.after">
+              <h5>上一条中的内容</h5><pre v-if="comparison.before"><del>{{ comparison.before }}</del></pre>
+              <h5>所选版本中的内容</h5><pre v-if="comparison.after"><ins>{{ comparison.after }}</ins></pre>
+            </template>
+            <p v-else>这两条记录的正文文字相同。</p>
+          </section>
           <button v-if="canManage" :disabled="busy" @click="restoreVersion">恢复此版本</button>
         </div>
       </template>
@@ -145,4 +174,6 @@ onMounted(() => run(load))
 .governance input { max-width: 100%; }
 .governance pre { white-space: pre-wrap; max-height: 20rem; overflow: auto; }
 .governance-error { color: #bf2828; }
+.version-diff del { background: #fee2e2; }
+.version-diff ins { background: #dcfce7; text-decoration: none; }
 </style>

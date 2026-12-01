@@ -156,12 +156,7 @@ public class DocumentGovernance {
     }
 
     public List<SharedDoc> shared(Long actor) {
-        List<Long> ids = jdbc.queryForList("""
-                SELECT doc_id FROM doc_collaborator WHERE user_id=?
-                UNION
-                SELECT l.doc_id FROM doc_share_redemption r JOIN doc_share_link l ON r.link_id=l.id
-                WHERE r.user_id=? AND l.expires_at>?
-                """, Long.class, actor, actor, Timestamp.from(Instant.now()));
+        var ids = access.sharedIds(actor);
         return docs.findAllById(ids).stream().filter(d -> !d.isDeleted())
                 .sorted(java.util.Comparator.comparing(Doc::getUpdatedAt).reversed())
                 .map(d -> {
@@ -172,7 +167,21 @@ public class DocumentGovernance {
 
     public JsonNode versions(Long id, Long actor) {
         requireHistory(liveDoc(id), actor);
-        return collab.call("versions", Map.of("docId", id.toString()));
+        JsonNode versions = collab.call("versions", Map.of("docId", id.toString()));
+        var actorIds = new java.util.HashSet<Long>();
+        for (var version : versions) {
+            String key = version.path("actor").asText("");
+            if (key.matches("[1-9][0-9]{0,17}")) actorIds.add(Long.valueOf(key));
+        }
+        var ownerNames = new java.util.HashMap<String, String>();
+        users.findAllById(actorIds).forEach(u -> ownerNames.put(u.getId().toString(), u.getDisplayName()));
+        for (var version : versions) {
+            if (version instanceof com.fasterxml.jackson.databind.node.ObjectNode object) {
+                String name = ownerNames.get(version.path("actor").asText(""));
+                if (name != null) object.put("actorName", name);
+            }
+        }
+        return versions;
     }
 
     @Transactional
@@ -211,6 +220,14 @@ public class DocumentGovernance {
         });
         collab.call("version-restore", Map.of("docId", id.toString(), "version", version,
                 "room", oldRoom, "newRoom", newRoom, "actor", actor.toString()));
+        var restoredAssets = collab.call("content-assets", Map.of(
+                "docId", id.toString(), "room", newRoom));
+        for (var attachment : restoredAssets.path("attachments")) {
+            String value = attachment.asText();
+            if (value.matches("[1-9][0-9]{0,17}")) {
+                jdbc.update("UPDATE attachment SET removed=b'0' WHERE id=? AND doc_id=?", Long.valueOf(value), id);
+            }
+        }
         jdbc.update("INSERT INTO doc_retired_room (doc_id,room_key) VALUES (?,?)", id, oldRoom);
         doc.setCollabKey(newRoom);
         log.info("Document version restored: doc={}, actor={}, version={}", id, actor, version);

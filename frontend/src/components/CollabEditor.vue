@@ -1,41 +1,21 @@
 <script setup lang="ts">
-import { computed, onBeforeUnmount, onMounted, ref, watch } from 'vue'
+import { computed, onBeforeUnmount, onMounted, provide, ref, watch } from 'vue'
 import { Editor, EditorContent } from '@tiptap/vue-3'
 import type { ChainedCommands } from '@tiptap/core'
 import { Extension } from '@tiptap/core'
 import { TextSelection } from '@tiptap/pm/state'
 import type { EditorState } from '@tiptap/pm/state'
 import type { Mark, Node as PMNode } from '@tiptap/pm/model'
-import StarterKit from '@tiptap/starter-kit'
-import TaskList from '@tiptap/extension-task-list'
-import TaskItem from '@tiptap/extension-task-item'
-import Table from '../extensions/ResizableTable'
-import TableRow from '@tiptap/extension-table-row'
-import { StyledTableCell as TableCell, StyledTableHeader as TableHeader } from '../extensions/TableCellStyle'
-import Link from '@tiptap/extension-link'
-import Image from '@tiptap/extension-image'
-import Underline from '@tiptap/extension-underline'
-import TextStyle from '@tiptap/extension-text-style'
-import Color from '@tiptap/extension-color'
 import Collaboration from '@tiptap/extension-collaboration'
 import CollaborationCursor from '@tiptap/extension-collaboration-cursor'
-import MermaidBlock from '../extensions/MermaidBlock'
-import AttachmentBlock from '../extensions/AttachmentBlock'
-import PlantUMLBlock from '../extensions/PlantUMLBlock'
-import DiagramCodeBlock from '../extensions/DiagramCodeBlock'
-import HeadingFold from '../extensions/HeadingFold'
-import HeadingNumber from '../extensions/HeadingNumber'
-import ListItemHeading from '../extensions/ListItemHeading'
 import TabIndent from '../extensions/TabIndent'
 import {
-  ParagraphStyle,
   ALIGN_OPTIONS,
   LINE_HEIGHT_OPTIONS,
   FONT_SIZE_OPTIONS,
   type ParagraphStyleAttrs,
 } from '../extensions/ParagraphStyle'
 import { CellDragSelect } from '../extensions/CellDragSelect'
-import { CommentMark } from '../extensions/CommentMark'
 import SelectionToolbar from './SelectionToolbar.vue'
 import TableTools from './TableTools.vue'
 import ImageLightbox from './ImageLightbox.vue'
@@ -45,6 +25,8 @@ import * as Y from 'yjs'
 import { HocuspocusProvider } from '@hocuspocus/provider'
 import { COLLAB_URL } from '../config'
 import { api } from '../api'
+import { documentExtensions } from '../documentExtensions'
+import { documentMediaKey, isLegacyImage, privateImage } from '../documentMedia'
 
 const props = withDefaults(
   defineProps<{
@@ -60,6 +42,8 @@ const props = withDefaults(
     spaceId?: number
     /** 当前文档 id：附件上传要绑定文档做写权限校验 */
     docId?: number
+    commentsOpen?: boolean
+    focusThread?: string
   }>(),
   {
     docName: 'demo-doc',
@@ -74,6 +58,7 @@ const props = withDefaults(
 )
 
 const editor = ref<Editor>()
+provide(documentMediaKey, { docId: props.docId })
 /** 正文是否为空：空白文档里没有可见入口，用它显示「/ 插入 / 拖文件」提示 */
 const docEmpty = ref(true)
 const toolbarRef = ref<InstanceType<typeof SelectionToolbar> | null>(null)
@@ -132,6 +117,8 @@ const emit = defineEmits<{
   (e: 'access-lost'): void
   (e: 'authorized', canWrite: boolean): void
   (e: 'attachments-uploaded', docId: number, count: number): void
+  (e: 'synced', docId: number, editor: Editor): void
+  (e: 'close-comments'): void
 }>()
 const connected = ref(false)
 const peers = ref(0)
@@ -967,10 +954,15 @@ async function resolvePastedImageUrls(html: string): Promise<{
   images.forEach((img, i) => {
     const src = img.getAttribute('src')?.trim() || ''
     if (!src) return
-    // 已经是站内地址（存档文章 / 之前传过的图）就不重复上传
-    if (src.startsWith('/scofendoc/files/') || src.startsWith('/files/')) return
+    const stored = privateImage.exec(src)
+    if (stored && Number(stored[1]) === props.docId) return
+    if (isLegacyImage(src)) return
 
-    if (src.startsWith('data:image/')) {
+    if (stored) {
+      jobs.push(api.readDocumentImage(src.slice(4)).then(blob =>
+        uploadOne(new File([blob], 'copied-image', { type: blob.type })))
+        .catch(() => ({ img, url: null })))
+    } else if (src.startsWith('data:image/')) {
       const file = dataUrlToFile(src, `pasted-${Date.now()}-${i}.png`)
       jobs.push(uploadOne(file))
     } else if (src.startsWith('blob:')) {
@@ -978,7 +970,7 @@ async function resolvePastedImageUrls(html: string): Promise<{
         try {
           const resp = await fetch(src)
           const blob = await resp.blob()
-          return { img, url: (await api.uploadImage(new File([blob], `pasted-${Date.now()}-${i}.png`, { type: blob.type }))).url }
+          return { img, url: (await api.uploadImage(new File([blob], `pasted-${Date.now()}-${i}.png`, { type: blob.type }), props.docId)).url }
         } catch {
           return { img, url: null }
         }
@@ -986,7 +978,7 @@ async function resolvePastedImageUrls(html: string): Promise<{
     } else if (/^https?:\/\//i.test(src)) {
       jobs.push((async () => {
         try {
-          return { img, url: (await api.importImageByUrl(src)).url }
+          return { img, url: (await api.importImageByUrl(src, props.docId)).url }
         } catch (err) {
           console.error('[paste] from-url failed', (err as Error)?.message, src.slice(0, 120))
           return { img, url: null }
@@ -1001,7 +993,7 @@ async function resolvePastedImageUrls(html: string): Promise<{
 
     function uploadOne(file: File | null): Promise<{ img: HTMLImageElement; url: string | null }> {
       if (!file) return Promise.resolve({ img, url: null })
-      return api.uploadImage(file)
+      return api.uploadImage(file, props.docId)
         .then((r) => ({ img, url: r.url }))
         .catch((err) => {
           console.error('[paste] upload failed', (err as Error)?.message, file.name)
@@ -1037,7 +1029,7 @@ async function uploadAndInsert(files: File[], at: number) {
   let firstError = ''
   const results = await Promise.all(files.map(async (file) => {
     try {
-      return (await api.uploadImage(file)).url
+      return (await api.uploadImage(file, props.docId)).url
     } catch (err) {
       const msg = (err as Error)?.message || ''
       if (msg && !firstError) firstError = msg
@@ -1271,57 +1263,13 @@ onMounted(() => {
     // 文档初次同步完成后才知道真实内容量：有内容的文档不能显示空白提示
     onSynced: () => {
       docEmpty.value = editor.value?.isEmpty ?? false
+      if (editor.value) emit('synced', props.docId, editor.value)
     },
   })
 
   editor.value = new Editor({
     extensions: [
-      // 使用 Yjs 协同时必须关闭 Tiptap 自带 history（冲突解决交给 CRDT）
-      // codeBlock 交给下面的 DiagramCodeBlock：节点名不变，只换渲染层，
-      // 这样粘贴进来的 flowchart / sequenceDiagram 代码块能直接出图
-      // listItem 换成允许标题的版本：H1 与有序/无序列表可以同时存在
-      StarterKit.configure({ history: false, codeBlock: false, listItem: false }),
-      ListItemHeading,
-      DiagramCodeBlock,
-      TaskList,
-      TaskItem.configure({ nested: true }),
-      // 表格：履历、方案这类文档大量用表格承载对照关系，没有表格节点就只能退化成纯文本。
-      // resizable 打开列宽拖拽（飞书同款），allowTableNodeSelection 让块手柄可以选中整张表
-      Table.configure({
-        resizable: true,
-        lastColumnResizable: true,
-        allowTableNodeSelection: true,
-        handleWidth: 6,
-      }),
-      TableRow,
-      TableHeader,
-      TableCell,
-      // 链接：文档之间互相引用（总索引→各篇、各篇→相关篇）全靠这层 mark；
-      // openOnClick 关掉，点击行为由下面的 onContentClick 接管（站内跳转不整页刷新）
-      Link.configure({
-        openOnClick: false,
-        autolink: true,
-        linkOnPaste: true,
-        HTMLAttributes: { rel: 'noopener noreferrer' },
-      }),
-      // 选中文字后的浮动工具条要用到下划线 / 文字颜色（Color 依赖 TextStyle）
-      Underline,
-      TextStyle,
-      Color,
-      // 段落级排版（对齐 / 行高 / 字号）：给 paragraph / heading 挂属性，
-      // 命令会遍历选区内所有 textblock，跨多行选区一次统一生效
-      ParagraphStyle,
-      // 批注锚点：正文只留 id，评论正文在 ydoc 的 comments Map 里
-      CommentMark,
-      // 图片：存档文章导入、以及正文里贴图都需要。inline:false 让它独占一段，
-      // 否则图片会混进行内文本，markdown 导入时层级很容易乱。
-      Image.configure({ inline: false, allowBase64: false }),
-      MermaidBlock,
-      AttachmentBlock,
-      PlantUMLBlock,
-      HeadingFold,
-      // 标题自动编号：标题块仍属 heading，只是多了 numbered 属性和派生序号
-      HeadingNumber,
+      ...documentExtensions(true),
       UndoRedoShortcuts,
       Collaboration.configure({ document: ydoc }),
       CollaborationCursor.configure({
@@ -1798,6 +1746,10 @@ function onContentClick(e: MouseEvent) {
       :editable="editable"
       :user-name="userName"
       :user-color="userColor"
+      :doc-id="docId"
+      :comments-open="commentsOpen"
+      :focus-thread="focusThread"
+      @close-comments="emit('close-comments')"
     />
 
     <!-- 光标进表格才出现：上方浮动条 + 单元格右键菜单（行列增删改、合并拆分、删表） -->

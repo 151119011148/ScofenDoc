@@ -7,6 +7,7 @@ import org.springframework.stereotype.Service;
 
 import java.time.Instant;
 import java.sql.Timestamp;
+import java.util.List;
 
 @Service
 public class DocumentAccess {
@@ -28,6 +29,15 @@ public class DocumentAccess {
         Role role = role(doc, userId);
         if (role == null) throw new ForbiddenException("文档不存在或无权访问");
         return role;
+    }
+
+    public List<Long> sharedIds(Long userId) {
+        return jdbc.queryForList("""
+                SELECT doc_id FROM doc_collaborator WHERE user_id=?
+                UNION
+                SELECT l.doc_id FROM doc_share_redemption r JOIN doc_share_link l ON r.link_id=l.id
+                WHERE r.user_id=? AND l.expires_at>?
+                """, Long.class, userId, userId, Timestamp.from(Instant.now()));
     }
 
     // Grants only add rights. A shared document never grants access to its parent, siblings or space.

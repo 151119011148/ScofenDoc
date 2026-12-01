@@ -1,7 +1,13 @@
 package com.scofendoc.controller;
 
+import com.scofendoc.security.CurrentUser;
+import com.scofendoc.service.DocumentMedia;
+import com.scofendoc.service.DocumentService;
 import jakarta.servlet.http.HttpServletRequest;
-import org.springframework.beans.factory.annotation.Value;
+import org.springframework.web.bind.annotation.GetMapping;
+import org.springframework.web.bind.annotation.PathVariable;
+import org.springframework.core.io.Resource;
+import org.springframework.http.ResponseEntity;
 import org.springframework.web.bind.annotation.PostMapping;
 import org.springframework.web.bind.annotation.RequestBody;
 import org.springframework.web.bind.annotation.RequestHeader;
@@ -19,21 +25,15 @@ import java.net.InetAddress;
 import java.net.URI;
 import java.net.URISyntaxException;
 import java.net.UnknownHostException;
-import java.nio.file.Files;
-import java.nio.file.Path;
-import java.nio.file.StandardOpenOption;
-import java.time.LocalDate;
-import java.time.format.DateTimeFormatter;
 import java.util.Locale;
 import java.util.Map;
-import java.util.UUID;
 
 /**
  * 正文配图上传。
  *
  * 编辑器里的图片只存 URL（不把 base64 塞进 Yjs，否则 .bin 会随每次编辑暴涨），
  * 所以粘贴 / 拖入 / 选文件 / 按外链转存的图片都先落到这里，再由前端把返回的 URL 写成 image 节点。
- * 文件落盘目录与 Nginx 的 /scofendoc/files/ 静态映射指向同一处，无需改前端产物。
+ * 图片读取和上传都使用所属文档的权限。
  */
 @RestController
 public class ImageController {
@@ -45,18 +45,31 @@ public class ImageController {
     private static final int READ_TIMEOUT_MS = 10000;
     private static final int MAX_REDIRECTS = 3;
 
-    @Value("${scofendoc.files.dir:/var/www/scofendoc-files}")
-    private String filesDir;
+    private final DocumentMedia media;
+    private final DocumentService documents;
 
-    @Value("${scofendoc.files.url-prefix:/scofendoc/files/}")
-    private String urlPrefix;
+    public ImageController(DocumentMedia media, DocumentService documents) {
+        this.media = media;
+        this.documents = documents;
+    }
+
+    @GetMapping("/api/docs/{docId}/images/{id}")
+    public ResponseEntity<Resource> read(@PathVariable Long docId, @PathVariable String id) {
+        return media.read(docId, CurrentUser.id(), id);
+    }
+
+    @GetMapping("/api/docs/{docId}/images/legacy")
+    public ResponseEntity<Resource> legacy(@PathVariable Long docId, @RequestParam String source,
+                                            @RequestParam(required = false) String version) {
+        return media.readLegacy(docId, CurrentUser.id(), source, version);
+    }
 
     /**
-     * 上传一张图片，返回 { url: "/scofendoc/files/upload/202611/xxx.png" }。
-     * 只认登录用户；VIEWER 即使拿到接口也改不了正文（editorProps.editable=false）。
+     * 上传一张图片并关联到当前文档。
      */
     @PostMapping("/api/images")
-    public Map<String, String> upload(@RequestParam("file") MultipartFile file) {
+    public Map<String, String> upload(@RequestParam("file") MultipartFile file, @RequestParam Long docId) {
+        documents.requireDocWrite(docId, CurrentUser.id());
         if (file == null || file.isEmpty()) {
             throw new IllegalArgumentException("图片内容为空");
         }
@@ -71,7 +84,7 @@ public class ImageController {
         } catch (IOException e) {
             throw new IllegalArgumentException("无法读取上传的图片", e);
         }
-        return saveChecked(bytes, file.getContentType());
+        return saveChecked(docId, bytes, file.getContentType());
     }
 
     /**
@@ -83,19 +96,21 @@ public class ImageController {
      * 却能正常送达。改成 Content-Type 直接标图片类型的裸 body 后上传恢复，
      * 顺带省掉 boundary 编码开销。
      *
-     * multipart 的 /api/images 保留，兼容旧前端与既有调用方。
+     * multipart 的 /api/images 保留，两个入口都需要目标文档 ID。
      */
     @PostMapping("/api/images/raw")
     public Map<String, String> uploadRaw(
             HttpServletRequest request,
+            @RequestParam Long docId,
             @RequestHeader(value = "Content-Type", required = false) String contentType) {
+        documents.requireDocWrite(docId, CurrentUser.id());
         byte[] bytes;
         try {
             bytes = readLimited(request.getInputStream(), MAX_IMAGE_BYTES);
         } catch (IOException e) {
             throw new IllegalArgumentException("无法读取上传的图片", e);
         }
-        return saveChecked(bytes, contentType);
+        return saveChecked(docId, bytes, contentType);
     }
 
     /** 读 body 但最多留 MAX+1 字节，避免有人往这个接口灌几百兆把堆打爆 */
@@ -115,7 +130,7 @@ public class ImageController {
     }
 
     /** 两条上传入口共用的校验：大小、文件头识别、落盘 */
-    private Map<String, String> saveChecked(byte[] bytes, String contentType) {
+    private Map<String, String> saveChecked(Long docId, byte[] bytes, String contentType) {
         if (bytes == null || bytes.length == 0) {
             throw new IllegalArgumentException("图片内容为空");
         }
@@ -126,7 +141,7 @@ public class ImageController {
         if (ext == null) {
             throw new IllegalArgumentException("仅支持 PNG / JPEG / GIF / WEBP / BMP 图片");
         }
-        return save(bytes, ext);
+        return media.save(docId, CurrentUser.id(), bytes, ext);
     }
 
     /**
@@ -136,7 +151,8 @@ public class ImageController {
      * 安全：这是典型的 SSRF 入口，所以严格限制协议、目标 IP 段、跳转次数、超时和大小。
      */
     @PostMapping("/api/images/from-url")
-    public Map<String, String> importByUrl(@RequestBody Map<String, String> body) {
+    public Map<String, String> importByUrl(@RequestParam Long docId, @RequestBody Map<String, String> body) {
+        documents.requireDocWrite(docId, CurrentUser.id());
         String raw = body == null ? null : body.get("url");
         if (raw == null || raw.isBlank()) {
             throw new IllegalArgumentException("图片地址为空");
@@ -146,24 +162,7 @@ public class ImageController {
         if (ext == null) {
             throw new IllegalArgumentException("目标不是支持的图片（PNG / JPEG / GIF / WEBP / BMP）");
         }
-        return save(fetched.bytes(), ext);
-    }
-
-    /** 落盘并给出可访问 URL；两个入口共用，保证路径规则只有一处 */
-    private Map<String, String> save(byte[] bytes, String ext) {
-        String month = LocalDate.now().format(DateTimeFormatter.ofPattern("yyyyMM"));
-        String name = UUID.randomUUID().toString().replace("-", "") + ext;
-        Path dir = Path.of(filesDir, "upload", month);
-        Path target = dir.resolve(name);
-        try {
-            Files.createDirectories(dir);
-            Files.write(target, bytes, StandardOpenOption.TRUNCATE_EXISTING, StandardOpenOption.CREATE);
-        } catch (IOException e) {
-            // 落盘失败要明确告诉前端，否则用户会以为图已经插进去了
-            throw new IllegalStateException("图片保存失败，请检查服务器存储目录权限", e);
-        }
-        String prefix = urlPrefix.endsWith("/") ? urlPrefix : urlPrefix + "/";
-        return Map.of("url", prefix + "upload/" + month + "/" + name);
+        return media.save(docId, CurrentUser.id(), fetched.bytes(), ext);
     }
 
     private record Fetched(byte[] bytes, String contentType) {}

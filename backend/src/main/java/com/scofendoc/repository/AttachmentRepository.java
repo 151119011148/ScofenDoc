@@ -8,13 +8,13 @@ import org.springframework.data.repository.query.Param;
 import java.util.List;
 
 public interface AttachmentRepository extends JpaRepository<Attachment, Long> {
-    List<Attachment> findByDocIdOrderByIdDesc(Long docId);
+    List<Attachment> findByDocIdAndRemovedFalseOrderByIdDesc(Long docId);
 
-    long countByDocId(Long docId);
+    long countByDocIdAndRemovedFalse(Long docId);
 
     @Query("""
             select a.docId as docId, count(a) as total from Attachment a, Doc d
-            where a.docId = d.id and d.workspaceId = :space and d.deleted = false
+            where a.docId = d.id and d.workspaceId = :space and d.deleted = false and a.removed = false
             group by a.docId
             """)
     List<DocCount> countByWorkspace(@Param("space") Long workspaceId);

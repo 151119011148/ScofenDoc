@@ -178,7 +178,7 @@ const server = Server.configure({
 
   // 保存文档：将 ydoc 全量态落盘（生产可改为增量 + 定时）
   async onStoreDocument({ document, documentName, context }) {
-    files.store(documentName, document, context?.session?.docId)
+    files.store(documentName, document, context?.session?.docId, context?.session?.userId)
   },
 
   onConnect() {

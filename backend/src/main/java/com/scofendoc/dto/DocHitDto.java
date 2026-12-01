@@ -20,6 +20,8 @@ public record DocHitDto(
         String workspaceName,
         Long parentId,
         LocalDateTime updatedAt,
-        String snippet
+        String snippet,
+        boolean favorite,
+        LocalDateTime visitedAt
 ) {
 }

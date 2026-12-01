@@ -22,6 +22,7 @@ const emit = defineEmits<{
   (e: 'share', doc: Doc): void
   (e: 'attachments-loaded', docId: number, count: number): void
   (e: 'attachments-uploaded', docId: number, count: number): void
+  (e: 'attachments-removed', docId: number): void
   /** 拖拽落位：docs 为被拖的一组文档（单选时就是一篇），按树内顺序排列 */
   (e: 'move', payload: { docs: Doc[]; parentId: number | null; index: number | null }): void
 }>()
@@ -52,11 +53,11 @@ const hasInitExpand = ref(false)
 
 // 拍平成带深度的行，配合展开状态渲染（比递归组件更直观可控）
 const rows = computed(() => {
-  const out: { doc: Doc; depth: number; hasChildren: boolean }[] = []
+  const out: { doc: Doc; depth: number; hasChildren: boolean; hasAttachments: boolean }[] = []
   const walk = (parent: number | null, depth: number) => {
     for (const doc of childMap.value.get(parent) ?? []) {
       const children = childMap.value.get(doc.id) ?? []
-      out.push({ doc, depth, hasChildren: children.length > 0 })
+      out.push({ doc, depth, hasChildren: children.length > 0, hasAttachments: (doc.attachmentCount ?? 0) > 0 })
       if (expanded.value.has(doc.id)) walk(doc.id, depth + 1)
     }
   }
@@ -514,7 +515,7 @@ function onMenuPick(action: 'child' | 'rename' | 'remove' | 'attachments' | 'sha
   if (!m) return
   closeMenu()
   if (action === 'attachments') {
-    attachmentDocId.value = m.doc.id
+    toggleAttachments(m.doc.id)
     return
   }
   if (action === 'share') return emit('share', m.doc)
@@ -577,7 +578,7 @@ onBeforeUnmount(() => {
             collapsed: row.hasChildren && !expanded.has(row.doc.id),
           },
         ]"
-        :style="{ paddingLeft: 8 + row.depth * 14 + 'px' }"
+        :style="{ '--tree-indent': `${8 + row.depth * 14}px` }"
         :draggable="editingId === null && !readonly"
         @dragstart="onDragStart($event, row.doc)"
         @dragover="onDragOver($event, row.doc)"
@@ -605,7 +606,7 @@ onBeforeUnmount(() => {
         <span class="doc-icon">📄</span>
 
         <!-- 章节号由后端按层级派生：拖动改层级/顺序后重新拉列表就会自动重算 -->
-        <span v-if="row.doc.number" class="doc-no tree-no">{{ row.doc.number }}</span>
+        <span v-if="row.doc.number" class="doc-no tree-no" :title="row.doc.number">{{ row.doc.number }}</span>
 
         <input
           v-if="editingId === row.doc.id"
@@ -616,17 +617,25 @@ onBeforeUnmount(() => {
           @keyup.esc="cancelRename"
           @blur="commitRename"
         />
-        <span v-else class="title" :title="row.doc.title">{{ row.doc.title }}</span>
+        <span v-else class="title" :title="row.doc.number ? `${row.doc.number} ${row.doc.title}` : row.doc.title">{{ row.doc.title }}</span>
 
-        <span class="actions" :class="{ 'has-files': row.doc.attachmentCount || attachmentDocId === row.doc.id }" @click.stop @dblclick.stop>
+        <span class="actions" :class="{ 'has-files': row.hasAttachments || attachmentDocId === row.doc.id }" @click.stop @dblclick.stop>
           <button
+            v-if="row.hasAttachments"
             class="tree-file-toggle"
             type="button"
-            :title="`附件${row.doc.attachmentCount ? '（' + row.doc.attachmentCount + '）' : ''}`"
+            :title="`附件（${row.doc.attachmentCount}）`"
             :aria-label="`「${row.doc.title}」的附件`"
             :aria-expanded="attachmentDocId === row.doc.id"
+            :aria-controls="attachmentDocId === row.doc.id ? `tree-files-${row.doc.id}` : undefined"
             @click="toggleAttachments(row.doc.id)"
-          >📎<span v-if="row.doc.attachmentCount">{{ row.doc.attachmentCount }}</span></button>
+          >
+            <svg viewBox="0 0 16 16" width="13" height="13" fill="none" stroke="currentColor" stroke-width="1.35"
+              stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
+              <path d="M6 8.5 9.5 5a1.5 1.5 0 0 1 2 2l-4.3 4.4a2.7 2.7 0 0 1-3.8-3.8l5-5a3.4 3.4 0 0 1 4.8 4.8l-5 5" />
+            </svg>
+            <span>{{ row.doc.attachmentCount }}</span>
+          </button>
           <button class="more" type="button" title="更多操作" aria-label="更多文档操作" @click="onMoreClick($event, row.doc)">
             ⋯
           </button>
@@ -634,14 +643,17 @@ onBeforeUnmount(() => {
       </div>
       <div
         v-if="attachmentDocId === row.doc.id"
+        :id="`tree-files-${row.doc.id}`"
         class="tree-files"
-        :style="{ marginLeft: `min(${22 + row.depth * 14}px, 38%)` }"
+        :style="{ '--attachment-indent': `${24 + row.depth * 14}px` }"
       >
         <DocumentAttachments
+          compact
           :doc-id="row.doc.id"
           :revision="attachmentRevisions?.[row.doc.id]"
           @loaded="(id, count) => emit('attachments-loaded', id, count)"
           @uploaded="(id, count) => emit('attachments-uploaded', id, count)"
+          @removed="id => emit('attachments-removed', id)"
         />
       </div>
     </template>
@@ -676,7 +688,7 @@ onBeforeUnmount(() => {
           {{ menu.batch ? `已选 ${menu.batch.length} 篇` : menu.doc.title }}
         </div>
         <button v-if="!menu.batch" class="ctx-item" @click="onMenuPick('attachments')">
-          <span class="k">📎</span>附件
+          <span class="k">📎</span>{{ attachmentDocId === menu.doc.id ? '收起附件' : '附件' }}
         </button>
         <button v-if="!menu.batch" class="ctx-item" @click="onMenuPick('share')">
           <span class="k">↗</span>分享

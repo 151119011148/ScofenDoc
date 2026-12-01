@@ -1,0 +1,25 @@
+# Replace docs.example.com in server_name, redirects and certificate paths.
+server {
+    listen 80;
+    server_name docs.example.com;
+
+    location ^~ /.well-known/acme-challenge/ {
+        root /var/www/letsencrypt;
+    }
+
+    location / {
+        return 308 https://docs.example.com$request_uri;
+    }
+}
+
+server {
+    listen 443 ssl;
+    server_name docs.example.com;
+
+    ssl_certificate /etc/letsencrypt/live/docs.example.com/fullchain.pem;
+    ssl_certificate_key /etc/letsencrypt/live/docs.example.com/privkey.pem;
+    ssl_protocols TLSv1.2 TLSv1.3;
+
+    location = / { return 302 /scofendoc/; }
+    include /etc/nginx/conf.d/scofendoc.locations;
+}

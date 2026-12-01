@@ -14,6 +14,7 @@ const props = defineProps<{
   workspaces: Workspace[]
   hits: DocHit[]
   loading: boolean
+  scope: 'recent' | 'favorites'
   /** 当前空间里的文档数（主页没有全局统计接口，用这个更诚实） */
   currentDocCount: number
 }>()
@@ -21,6 +22,7 @@ const props = defineProps<{
 const emit = defineEmits<{
   (e: 'open', hit: DocHit): void
   (e: 'new-space', kind: 'DOC' | 'KB'): void
+  (e: 'activity', scope: 'recent' | 'favorites'): void
 }>()
 
 const docSpaces = computed(() => props.workspaces.filter((w) => w.kind === 'DOC'))
@@ -51,12 +53,15 @@ const kbSpaces = computed(() => props.workspaces.filter((w) => w.kind === 'KB'))
 
     <section class="home-section">
       <div class="home-section-head">
-        <h2>最近更新</h2>
-        <span class="home-section-hint">按最后编辑时间排序</span>
+        <h2>常用文档</h2>
+        <div class="workflow-actions">
+          <button type="button" :aria-pressed="scope === 'recent'" @click="emit('activity', 'recent')">最近访问</button>
+          <button type="button" :aria-pressed="scope === 'favorites'" @click="emit('activity', 'favorites')">我的收藏</button>
+        </div>
       </div>
       <div v-if="props.loading" class="home-empty">加载中…</div>
-      <DocHitList v-else-if="props.hits.length" :hits="props.hits" @open="emit('open', $event)" />
-      <div v-else class="home-empty">还没有文档，先建一个文档库吧</div>
+      <DocHitList v-else-if="props.hits.length" :hits="props.hits" :access-time="scope === 'recent'" @open="emit('open', $event)" />
+      <div v-else class="home-empty">{{ scope === 'recent' ? '打开文档后，它会出现在这里。' : '收藏的文档会出现在这里。' }}</div>
     </section>
 
     <section class="home-section">

@@ -69,10 +69,9 @@ scofendoc:
   # 协同服务不可用时搜索自动降级为标题匹配，不影响主流程。
   collab:
     search-url: ${COLLAB_SEARCH_URL:http://127.0.0.1:1235/internal/search}
-  # 正文粘贴/拖入的图片：落盘目录与 Nginx 的 /scofendoc/files/ alias 必须一致
+  # 历史静态图片目录，仅供经文档权限校验的 API 读取
   files:
     dir: ${SCOFENDOC_FILES_DIR:/var/www/scofendoc-files}
-    url-prefix: ${SCOFENDOC_FILES_URL_PREFIX:/scofendoc/files/}
   # 正文附件：独立目录，不放 Nginx 静态映射下，只能经 /api/attachments/{id}/download 鉴权取回
   attachments:
     dir: ${SCOFENDOC_ATTACHMENTS_DIR:/var/lib/scofendoc/attachments}

@@ -53,7 +53,6 @@ public class SecurityConfig {
                         .requestMatchers(HttpMethod.GET, "/api/auth/config").permitAll()
                         .requestMatchers(HttpMethod.POST, "/internal/collab-access").permitAll()
                         // 本地开发直出的上传图片（生产由 Nginx 静态托管，不进 Security 链）
-                        .requestMatchers(HttpMethod.GET, "/files/**").permitAll()
                         // 预检请求
                         .requestMatchers(HttpMethod.OPTIONS, "/**").permitAll()
                         .anyRequest().authenticated())

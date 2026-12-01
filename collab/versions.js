@@ -3,6 +3,7 @@ import path from 'node:path'
 import { randomUUID } from 'node:crypto'
 import * as Y from 'yjs'
 import { forgetDocument, plainText, updateFromDoc } from './search-index.js'
+import { assetsOf, copyDocument } from './document-content.js'
 
 const AUTO_INTERVAL_MS = 15 * 60 * 1000
 const AUTO_LIMIT = 50
@@ -84,7 +85,7 @@ export function createCollabFiles(dataDir, server) {
     try { return Y.encodeStateAsUpdate(empty) } finally { empty.destroy() }
   }
 
-  function store(room, doc, docId) {
+  function store(room, doc, docId, actor) {
     if (purged.has(room)) return
     const file = roomFile(room)
     const bytes = Y.encodeStateAsUpdate(doc)
@@ -98,7 +99,7 @@ export function createCollabFiles(dataDir, server) {
         lastAuto.set(docId, latest ? Date.parse(latest.createdAt) : 0)
       }
       if (now - lastAuto.get(docId) < AUTO_INTERVAL_MS) return
-      snapshot(docId, bytes, 'AUTO', '自动快照')
+      snapshot(docId, bytes, 'AUTO', '自动快照', actor)
       lastAuto.set(docId, now)
       const old = history(docId).filter(version => version.kind === 'AUTO').slice(AUTO_LIMIT)
       for (const version of old) fs.rmSync(versionPath(docId, version.id), { recursive: true, force: true })
@@ -107,9 +108,43 @@ export function createCollabFiles(dataDir, server) {
     }
   }
 
-  function handle(url, { docId, room, newRoom, rooms, version, name, actor }) {
+  function handle(url, { docId, room, newRoom, rooms, version, name, actor, type, value, assetMap }) {
     const ok = result => ({ status: 200, result })
     switch (url) {
+      case '/internal/content-assets':
+      case '/internal/contains-asset': {
+        const current = version ? null : server.documents.get(room)
+        const inspect = doc => {
+          const assets = assetsOf(doc)
+          if (url === '/internal/content-assets') return ok(assets)
+          const values = type === 'image' ? assets.images : assets.attachments
+          return ok({ found: values.includes(value) })
+        }
+        if (current) return inspect(current)
+        if (version) {
+          const file = path.join(versionPath(docId, version), 'state.bin')
+          if (!fs.existsSync(file)) return ok(url === '/internal/contains-asset' ? { found: false } : { images: [], attachments: [] })
+          return withDocument(fs.readFileSync(file), inspect)
+        }
+        return withDocument(state(room), inspect)
+      }
+      case '/internal/copy-content': {
+        const next = roomFile(newRoom)
+        if (fs.existsSync(next) || isBlocked(room)) throw new Error('房间正在切换')
+        const target = new Y.Doc()
+        try {
+          withDocument(state(room), source => copyDocument(source, target, assetMap))
+          atomicallyWrite(next, Y.encodeStateAsUpdate(target))
+          updateFromDoc(newRoom, target, next)
+          return ok({ copied: true })
+        } finally {
+          target.destroy()
+        }
+      }
+      case '/internal/discard-copy':
+        fs.rmSync(roomFile(newRoom), { force: true })
+        forgetDocument(newRoom)
+        return ok({ discarded: true })
       case '/internal/versions':
         return ok(history(docId))
       case '/internal/snapshot':
@@ -123,7 +158,8 @@ export function createCollabFiles(dataDir, server) {
         if (url === '/internal/version-preview') {
           return ok(withDocument(bytes, doc => {
             const text = plainText(doc)
-            return { text: text.slice(0, 150_000), truncated: text.length > 150_000 }
+            return { text: text.slice(0, 150_000), truncated: text.length > 150_000,
+              state: bytes.length <= 8 * 1024 * 1024 ? bytes.toString('base64') : null }
           }))
         }
         const next = roomFile(newRoom)

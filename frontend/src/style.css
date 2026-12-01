@@ -114,6 +114,7 @@ body {
   gap: 4px;
   height: 30px;
   padding-right: 6px;
+  padding-inline-start: min(var(--tree-indent), max(14px, calc(100% - 168px)));
   cursor: pointer;
   font-size: 13px;
   color: var(--text);
@@ -259,7 +260,15 @@ body {
   white-space: nowrap;
   flex: 0 0 auto;
 }
-.tree-no { font-size: 12px; margin-right: 3px; letter-spacing: -0.2px; }
+.tree-no {
+  flex-shrink: 1;
+  max-inline-size: 36%;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  font-size: 12px;
+  margin-right: 3px;
+  letter-spacing: -0.2px;
+}
 /* 选中/激活行本身是蓝字蓝底，前缀再深一档才分得出来 */
 .tree-row.active .doc-no,
 .tree-row.selected .doc-no { color: #245bdb; }
@@ -277,12 +286,24 @@ body {
 .tree-row.active .actions,
 .tree-row.menu-open .actions,
 .tree-row .actions.has-files { opacity: 1; }
-.tree-file-toggle span { margin-left: 2px; }
 .tree-files {
-  margin: 1px 8px 4px 0;
-  border-left: 1px solid var(--line);
-  padding: 0 6px 0 10px;
+  margin: 3px 6px 5px min(var(--attachment-indent), 32%, max(8px, calc(100% - 156px)));
+  border-inline-start: 1px solid #dde2eb;
+  padding-inline-start: 6px;
 }
+
+.workflow-actions { display: flex; gap: 8px; flex-wrap: wrap; align-items: center; }
+.workflow-actions button, .workflow-actions select { border: 1px solid var(--line); border-radius: 6px; padding: 4px 8px; background: #fff; }
+.workflow-actions button[aria-pressed="true"] { color: var(--brand); border-color: var(--brand); }
+.search-filters { margin: 10px 0; }
+.doc-workflows { position: relative; }
+.doc-workflows summary { list-style: none; cursor: pointer; border: 1px solid var(--line); border-radius: 6px; padding: 5px 9px; }
+.workflow-menu { position: absolute; top: calc(100% + 4px); left: 0; z-index: 70; display: grid; gap: 4px; width: max-content; background: #fff; padding: 6px; border: 1px solid var(--line); border-radius: 6px; }
+.workflow-menu button { text-align: left; }
+.notification-list { display: grid; gap: 8px; }
+.notification-list button { display: grid; gap: 3px; text-align: left; padding: 8px; border: 1px solid var(--line); border-radius: 6px; background: #fff; cursor: pointer; }
+.notification-list small { color: var(--text-2); }
+.import-progress { font-size: 13px; color: var(--text-2); }
 .tree-row .actions button {
   border: none;
   background: none;
@@ -294,6 +315,17 @@ body {
   line-height: 1;
 }
 .tree-row .actions button:hover { background: #fff; color: var(--brand); }
+.tree-row .actions .tree-file-toggle {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  gap: 3px;
+  min-width: 22px;
+  padding-inline: 4px;
+  font-variant-numeric: tabular-nums;
+}
+.tree-file-toggle svg { flex: none; }
+.tree-row .actions .tree-file-toggle[aria-expanded="true"] { background: #dbe7ff; color: #245bdb; }
 .tree-row .actions button.more { font-size: 15px; padding: 0 4px 3px; }
 .tree-row.menu-open { background: #eef2fb; }
 
@@ -2507,6 +2539,7 @@ body {
 
 /* 当前空间下面的文档树：再缩进一层，并带一条竖向引导线 */
 .nav-tree {
+  container: doc-tree / inline-size;
   margin: 2px 4px 6px 26px;
   padding-left: 2px;
   border-left: 1px solid #e9ebef;
@@ -2525,6 +2558,10 @@ body {
 .nav-tree::-webkit-scrollbar-thumb:hover { background: #c6cad1; }
 .nav-tree::-webkit-scrollbar-track { background: transparent; }
 .nav-tree .tree-row { height: 28px; font-size: 12.5px; }
+@container doc-tree (max-width: 175px) {
+  .nav-tree .tree-row { gap: 3px; }
+  .nav-tree .tree-no { display: none; }
+}
 
 .tree-head {
   display: flex;

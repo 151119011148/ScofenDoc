@@ -4,6 +4,7 @@ import type { Editor } from '@tiptap/vue-3'
 import { TextSelection } from '@tiptap/pm/state'
 import type { Node as PMNode } from '@tiptap/pm/model'
 import type * as Y from 'yjs'
+import { api, type ShareCandidate } from '../api'
 import { getLastColor, setLastColor } from '../colorMemory'
 import { getLastHeading, headingName, headingShort, setLastHeading } from '../headingMemory'
 import {
@@ -54,6 +55,9 @@ const props = withDefaults(
     editable?: boolean
     userName?: string
     userColor?: string
+    docId?: number
+    commentsOpen?: boolean
+    focusThread?: string
   }>(),
   {
     editor: undefined,
@@ -63,6 +67,7 @@ const props = withDefaults(
     userColor: '#3370ff',
   },
 )
+const emit = defineEmits<{ (e: 'close-comments'): void }>()
 
 /* ---------------- 显隐与定位 ---------------- */
 
@@ -642,6 +647,50 @@ const replyDraft = ref('')
 const threadEl = ref<HTMLElement | null>(null)
 const threadPos = ref({ left: 0, top: 0 })
 let anchorEl: HTMLElement | null = null
+const threadFilter = ref<'all' | 'pending' | 'resolved'>('pending')
+const candidates = ref<ShareCandidate[]>()
+const mentionError = ref('')
+let loadingCandidates = false
+let focusedThread = ''
+const threadList = computed(() => Object.values(threads.value)
+  .filter(thread => threadFilter.value === 'all' || thread.resolved === (threadFilter.value === 'resolved'))
+  .sort((a, b) => b.at - a.at))
+
+function mentionSuffix(text: string) {
+  return /(^|\s)@([\p{L}\p{N}_.-]*)$/u.exec(text)
+}
+
+function mentionedMembers(text: string) {
+  const suffix = mentionSuffix(text)
+  if (!suffix) return []
+  const query = suffix[2].toLocaleLowerCase()
+  return (candidates.value ?? []).filter(user => user.username.toLocaleLowerCase().includes(query)
+    || user.displayName.toLocaleLowerCase().includes(query)).slice(0, 8)
+}
+
+async function loadMentions() {
+  if (!props.docId || !props.editable || candidates.value || loadingCandidates) return
+  loadingCandidates = true
+  try { candidates.value = await api.mentionCandidates(props.docId) }
+  catch { mentionError.value = '暂时无法加载可提及成员' }
+  finally { loadingCandidates = false }
+}
+
+watch([commentDraft, replyDraft], values => {
+  if (values.some(mentionSuffix)) void loadMentions()
+})
+
+function insertMention(name: string, target: 'comment' | 'reply') {
+  const draft = target === 'comment' ? commentDraft : replyDraft
+  const match = mentionSuffix(draft.value)
+  if (match) draft.value = draft.value.slice(0, match.index) + match[1] + '@' + name + ' '
+}
+
+function notifyMentions(id: string, text: string) {
+  if (!props.docId || !text.includes('@')) return
+  mentionError.value = ''
+  void api.notifyMentions(props.docId, id, text).catch(() => { mentionError.value = '评论已保存，提及提醒发送失败' })
+}
 
 const threadData = computed<CommentThread | null>(() => {
   const id = threadId.value
@@ -730,7 +779,7 @@ function openComment() {
 function submitComment() {
   const e = props.editor
   const body = commentDraft.value.trim()
-  if (!e || !body) return
+  if (!e || !body || !props.editable || body.length > 6000) return
   const { from, to } = e.state.selection
   if (from === to) return
   const id = newId()
@@ -747,6 +796,7 @@ function submitComment() {
     quote,
     replies: [],
   })
+  notifyMentions(id, body)
   commentDraft.value = ''
   panel.value = ''
   tick.value++
@@ -754,14 +804,26 @@ function submitComment() {
 
 function openThread(id: string, el?: HTMLElement | null) {
   if (!props.editor) return
-  anchorEl =
-    el || (document.querySelector(`.ProseMirror mark[data-comment-id="${id}"]`) as HTMLElement | null)
+  anchorEl = el || props.editor.view.dom.querySelector<HTMLElement>(`mark[data-comment-id="${CSS.escape(id)}"]`)
   panel.value = ''
   hideBar()
   threadId.value = id
   replyDraft.value = ''
   placeThread()
 }
+
+function jumpThread(id: string) {
+  const anchor = props.editor?.view.dom.querySelector<HTMLElement>(`mark[data-comment-id="${CSS.escape(id)}"]`)
+  anchor?.scrollIntoView({ block: 'center' })
+  openThread(id, anchor)
+}
+
+watch(() => [props.focusThread, threads.value] as const, ([id, all]) => {
+  if (!id) { focusedThread = ''; return }
+  if (id === focusedThread || !all[id]) return
+  focusedThread = id
+  void nextTick(() => jumpThread(id))
+})
 
 function closeThread() {
   threadId.value = ''
@@ -793,7 +855,7 @@ function placeThread() {
 function submitReply() {
   const t = threadData.value
   const body = replyDraft.value.trim()
-  if (!t || !body) return
+  if (!t || !body || !props.editable || body.length > 6000) return
   putThread({
     ...t,
     replies: [
@@ -801,6 +863,7 @@ function submitReply() {
       { id: newId(), author: props.userName, color: props.userColor, body, at: Date.now() },
     ],
   })
+  notifyMentions(t.id, body)
   replyDraft.value = ''
 }
 
@@ -1224,11 +1287,16 @@ defineExpose({ openThread, closeThread })
         ref="commentInput"
         v-model="commentDraft"
         rows="3"
+        maxlength="6000"
         placeholder="写下你的想法，@同事一起看…"
         @keydown.meta.enter.prevent="submitComment"
         @keydown.ctrl.enter.prevent="submitComment"
         @keydown.esc.prevent="panel = ''"
       />
+      <div v-if="mentionedMembers(commentDraft).length" class="mention-options">
+        <button v-for="person in mentionedMembers(commentDraft)" :key="person.userId" type="button"
+          @click="insertMention(person.username, 'comment')">{{ person.displayName }} @{{ person.username }}</button>
+      </div>
       <div class="sel-comment-foot">
         <span class="tip">⌘/Ctrl + Enter 发送</span>
         <button class="sel-primary" :disabled="!commentDraft.trim()" @click="submitComment">评论</button>
@@ -1266,11 +1334,16 @@ defineExpose({ openThread, closeThread })
     <div v-if="editable" class="cmt-reply-box">
       <input
         v-model="replyDraft"
+        maxlength="6000"
         placeholder="回复…"
         @keydown.enter.prevent="submitReply"
         @keydown.esc.prevent="closeThread"
       />
       <button :disabled="!replyDraft.trim()" @click="submitReply">发送</button>
+    </div>
+    <div v-if="mentionedMembers(replyDraft).length" class="mention-options">
+      <button v-for="person in mentionedMembers(replyDraft)" :key="person.userId" type="button"
+        @click="insertMention(person.username, 'reply')">{{ person.displayName }} @{{ person.username }}</button>
     </div>
 
     <div class="cmt-actions">
@@ -1279,4 +1352,30 @@ defineExpose({ openThread, closeThread })
       <span v-else class="cmt-ro">仅查看</span>
     </div>
   </div>
+  <Teleport to="body">
+    <aside v-if="commentsOpen" class="comment-sidebar" aria-label="文档评论">
+      <header>
+        <strong>文档评论</strong>
+        <button type="button" aria-label="关闭评论" @click="emit('close-comments')">×</button>
+      </header>
+      <select v-model="threadFilter" aria-label="评论状态">
+        <option value="pending">未解决</option><option value="resolved">已解决</option><option value="all">全部</option>
+      </select>
+      <p v-if="mentionError" role="status">{{ mentionError }}</p>
+      <p v-if="!threadList.length">没有符合条件的评论。</p>
+      <button v-for="thread in threadList" :key="thread.id" class="comment-sidebar-item" type="button" @click="jumpThread(thread.id)">
+        <strong>{{ thread.author }}</strong> <small>{{ timeText(thread.at) }} · {{ thread.replies?.length ?? 0 }} 条回复</small>
+        <span>{{ thread.body }}</span>
+        <small v-if="thread.quote">{{ thread.quote }}</small>
+      </button>
+    </aside>
+  </Teleport>
 </template>
+
+<style scoped>
+.comment-sidebar { position: fixed; top: 60px; right: 12px; bottom: 16px; z-index: 65; width: min(320px, calc(100vw - 24px)); background: var(--panel, #fff); border: 1px solid var(--line); border-radius: 8px; box-shadow: 0 10px 26px #17254c26; padding: 12px; overflow: auto; }
+.comment-sidebar header { display: flex; justify-content: space-between; align-items: center; margin-bottom: 8px; }
+.comment-sidebar-item { display: grid; text-align: left; width: 100%; margin: 8px 0; padding: 8px; gap: 4px; overflow-wrap: anywhere; }
+.comment-sidebar-item small { color: var(--text-2); }
+.mention-options { display: grid; gap: 4px; max-height: 135px; overflow: auto; }
+</style>

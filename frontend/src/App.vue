@@ -15,7 +15,9 @@ import FindReplacePanel from './components/FindReplacePanel.vue'
 import DocumentGovernanceModal, { type GovernanceMode } from './components/DocumentGovernanceModal.vue'
 import DocumentShareModal from './components/DocumentShareModal.vue'
 import DocumentAttachments from './components/DocumentAttachments.vue'
+import DocumentWorkflowModal from './components/DocumentWorkflowModal.vue'
 import ModalShell from './components/ModalShell.vue'
+import { exportMarkdown, importMarkdown, printDocument } from './documentFiles'
 import type { Editor } from '@tiptap/core'
 import {
   api,
@@ -24,6 +26,8 @@ import {
   setUnauthorizedHandler,
   type Doc,
   type DocHit,
+  type SearchOptions,
+  type CommentNotice,
   type DocPermissions,
   type Session,
   type Workspace,
@@ -61,6 +65,23 @@ const shareToken = ref(new URLSearchParams(location.hash.slice(1)).get('share') 
 const governance = ref<GovernanceMode>()
 const shareTarget = ref<Doc>()
 const showAttachments = ref(false)
+const showComments = ref(false)
+const focusThread = ref('')
+const workflow = ref<'copy' | 'templates' | 'import'>()
+const workflowSource = ref<Doc>()
+const favorite = ref(false)
+const isTemplate = ref(false)
+const activityScope = ref<'recent' | 'favorites'>('recent')
+const searchOptions = ref<SearchOptions>({})
+const notices = ref<CommentNotice[]>([])
+const notificationOpen = ref(false)
+const unreadNotices = computed(() => notices.value.filter(notice => !notice.read).length)
+const pendingImport = ref<{ id: number; file: File; busy: boolean }>()
+const editorSyncedId = ref<number | null>(null)
+const workflowBusy = ref(false)
+let noticesTimer: number | undefined
+let searchGeneration = 0
+let activityGeneration = 0
 const attachmentRevisions = ref<Record<number, number>>({})
 let collabRequest = 0
 let lastAccessRefresh = 0
@@ -470,6 +491,16 @@ function resetState() {
   governance.value = undefined
   shareTarget.value = undefined
   showAttachments.value = false
+  showComments.value = false
+  focusThread.value = ''
+  notices.value = []
+  notificationOpen.value = false
+  workflow.value = undefined
+  pendingImport.value = undefined
+  editorSyncedId.value = null
+  searchOptions.value = {}
+  ++searchGeneration
+  ++activityGeneration
   attachmentRevisions.value = {}
   sharedMode.value = false
   workspaces.value = []
@@ -567,8 +598,9 @@ async function refreshHits() {
   const kw = searchQuery.value.trim()
   if (!kw) return
   try {
-    const res = await api.searchDocs(kw, 30)
-    if (searchQuery.value.trim() === kw) searchResults.value = res
+    const generation = searchGeneration
+    const res = await api.searchDocs(kw, 30, searchOptions.value)
+    if (searchQuery.value.trim() === kw && generation === searchGeneration) searchResults.value = res
   } catch (e) {
     showError(e)
   }
@@ -638,6 +670,8 @@ function onCollabAccessLost() {
   if (governance.value === 'versions') governance.value = undefined
   if (shareTarget.value?.id === currentDocId.value) shareTarget.value = undefined
   showAttachments.value = false
+  showComments.value = false
+  editorSyncedId.value = null
   const now = Date.now()
   if (lastAccessDoc === currentDocId.value && now - lastAccessRefresh < 5000) {
     collabToken.value = ''
@@ -685,6 +719,113 @@ function onAttachmentsUploaded(id: number, count: number) {
   const doc = docs.value.find(item => item.id === id)
   if (doc) updateAttachmentCount(id, (doc.attachmentCount ?? 0) + count)
   attachmentRevisions.value[id] = (attachmentRevisions.value[id] ?? 0) + 1
+}
+
+function onAttachmentsRemoved(id: number) {
+  const doc = docs.value.find(item => item.id === id)
+  if (doc) updateAttachmentCount(id, Math.max(0, (doc.attachmentCount ?? 0) - 1))
+  attachmentRevisions.value[id] = (attachmentRevisions.value[id] ?? 0) + 1
+}
+
+async function refreshNotices() {
+  const user = session.value?.user.id
+  if (!user) return
+  try {
+    const list = await api.notices()
+    if (user === session.value?.user.id) notices.value = list
+  } catch { /* The notification list can be retried without blocking work. */ }
+}
+
+async function openNotice(notice: CommentNotice) {
+  try {
+    const doc = await api.getDoc(notice.docId)
+    await api.readNotice(notice.id)
+    notificationOpen.value = false
+    if (currentDocId.value !== doc.id || view.value !== 'doc') {
+      if (!await switchToDocSpace(doc.id)) {
+        const row = docs.value.find(item => item.id === doc.id)
+        if (row) selectDoc(row)
+        else await openSharedDoc(doc.id)
+      } else {
+        selectDoc(docs.value.find(item => item.id === doc.id) ?? doc)
+      }
+    }
+    await nextTick()
+    if (currentDocId.value === doc.id) {
+      focusThread.value = ''
+      await nextTick()
+      focusThread.value = notice.threadId
+      showComments.value = true
+    }
+    void refreshNotices()
+  } catch (e) {
+    showError(e)
+    void refreshNotices()
+  }
+}
+
+async function toggleFavorite() {
+  const id = currentDocId.value
+  if (!id || workflowBusy.value) return
+  workflowBusy.value = true
+  try {
+    const result = await api.setFavorite(id, !favorite.value)
+    if (currentDocId.value === id) favorite.value = result.favorite
+  } catch (e) { showError(e) }
+  finally { workflowBusy.value = false }
+}
+
+async function toggleTemplate() {
+  const id = currentDocId.value
+  if (!id || workflowBusy.value) return
+  const enabled = !isTemplate.value
+  workflowBusy.value = true
+  try {
+    await api.setTemplate(id, enabled)
+    if (currentDocId.value === id) isTemplate.value = enabled
+    flash(enabled ? '已加入空间模板' : '已从空间模板移除')
+  } catch (e) { showError(e) }
+  finally { workflowBusy.value = false }
+}
+
+function openWorkflow(mode: NonNullable<typeof workflow.value>, source?: Doc) {
+  closeNav()
+  workflowSource.value = source
+  workflow.value = mode
+}
+
+async function onWorkflowCreated(doc: Doc, file?: File) {
+  workflow.value = undefined
+  if (file) pendingImport.value = { id: doc.id, file, busy: false }
+  try { await openHit({ ...doc, workspaceName: '', snippet: null }) }
+  catch (e) { showError(e) }
+}
+
+async function onEditorSynced(id: number, editor: Editor) {
+  if (id !== currentDocId.value) return
+  editorSyncedId.value = id
+  const job = pendingImport.value
+  if (!job || job.id !== id || job.busy) return
+  await nextTick()
+  if (!editor.isEditable || editor.isDestroyed || currentDocId.value !== id || job.busy) return
+  job.busy = true
+  try {
+    await importMarkdown(job.file, editor, id, false)
+    if (pendingImport.value === job) pendingImport.value = undefined
+    flash('Markdown 已导入')
+  } catch (e) { showError(e) }
+  finally { job.busy = false }
+}
+
+async function exportFile(format: 'markdown' | 'pdf') {
+  const doc = currentDoc.value
+  const editor = outlineEditor.value
+  if (!doc || !editor || editorSyncedId.value !== doc.id || workflowBusy.value) return
+  workflowBusy.value = true
+  try {
+    await (format === 'markdown' ? exportMarkdown(editor, doc.id, doc.title) : printDocument(editor, doc.id, doc.title))
+  } catch (e) { showError(e) }
+  finally { workflowBusy.value = false }
 }
 
 /* ---------- 交互 ---------- */
@@ -755,6 +896,7 @@ function goNav(target: NavKey) {
  * 关键词一清空就退回文档视图 —— 空搜索框还停在结果页会让人以为卡住了。
  */
 function onSearchInput(value: string) {
+  const generation = ++searchGeneration
   searchQuery.value = value
   window.clearTimeout(searchTimer)
   const kw = value.trim()
@@ -766,33 +908,44 @@ function onSearchInput(value: string) {
   view.value = 'search'
   hitsLoading.value = true
   searchTimer = window.setTimeout(async () => {
-    const res = await api.searchDocs(kw, 30).catch((e) => {
-      showError(e)
+    const res = await api.searchDocs(kw, 30, searchOptions.value).catch((e) => {
+      if (generation === searchGeneration) showError(e)
       return [] as DocHit[]
     })
     // 期间可能又输入了新词，丢弃过期结果
-    if (searchQuery.value.trim() === kw) {
+    if (generation === searchGeneration && searchQuery.value.trim() === kw) {
       searchResults.value = res
       hitsLoading.value = false
     }
   }, 220)
 }
 
+function updateSearchOptions(options: SearchOptions) {
+  searchOptions.value = options
+  onSearchInput(searchQuery.value)
+}
+
 /* ---------- 主页 ---------- */
 
 async function loadRecent() {
+  const generation = ++activityGeneration
   hitsLoading.value = true
   try {
-    recentDocs.value = await api.searchDocs('', 12)
+    const list = await api.searchDocs('', 30, { scope: activityScope.value })
+    if (generation === activityGeneration && view.value === 'home') recentDocs.value = list
   } catch (e) {
-    showError(e)
+    if (generation === activityGeneration) showError(e)
   } finally {
-    hitsLoading.value = false
+    if (generation === activityGeneration && view.value === 'home') hitsLoading.value = false
   }
 }
 
 /** 从搜索结果 / 最近更新打开一篇文档 */
 async function openHit(hit: DocHit) {
+  if (hit.workspaceId === null) {
+    await openSharedDoc(hit.id)
+    return
+  }
   sharedMode.value = false
   closeNav()
   view.value = 'doc'
@@ -805,6 +958,12 @@ async function openHit(hit: DocHit) {
     clearUndo()
   }
   await loadDocs(hit.workspaceId, hit.id)
+}
+
+function changeActivity(scope: 'recent' | 'favorites') {
+  if (activityScope.value === scope) return
+  activityScope.value = scope
+  void loadRecent()
 }
 
 /** 新建空间：带上当前导航分类，知识库入口建出来的就是知识库 */
@@ -1156,12 +1315,14 @@ function onGlobalKeydown(e: KeyboardEvent) {
 }
 
 onMounted(() => {
+  noticesTimer = window.setInterval(() => { if (!document.hidden) void refreshNotices() }, 30000)
   window.addEventListener('keydown', onGlobalKeydown)
   viewportMq = window.matchMedia('(max-width: 768px)')
   syncViewport()
   viewportMq.addEventListener('change', syncViewport)
 })
 onBeforeUnmount(() => {
+  window.clearInterval(noticesTimer)
   window.removeEventListener('keydown', onGlobalKeydown)
   viewportMq?.removeEventListener('change', syncViewport)
   window.clearTimeout(noticeTimer)
@@ -1208,6 +1369,7 @@ async function boot() {
     // 校验本地 token 是否还有效，同时拿到最新用户信息（含 admin 标识）
     session.value = { ...session.value, user: await api.me() }
     await loadWorkspaces()
+    void refreshNotices()
     if (shareToken.value) {
       if (currentSpaceId.value) await loadDocs(currentSpaceId.value)
       governance.value = 'redeem'
@@ -1258,6 +1420,20 @@ watch([currentDocId, view], () => {
   findOpen.value = false
   if (governance.value === 'versions') governance.value = undefined
   showAttachments.value = false
+  showComments.value = false
+  focusThread.value = ''
+  editorSyncedId.value = null
+})
+
+watch([currentDocId, view, () => session.value?.user.id], ([id, mode, user], _, onCleanup) => {
+  favorite.value = false
+  isTemplate.value = false
+  if (id === null || mode !== 'doc' || !user) return
+  let active = true
+  onCleanup(() => { active = false })
+  void api.recordVisit(id).catch(() => {})
+  void api.favorite(id).then(result => { if (active) favorite.value = result.favorite }).catch(() => {})
+  void api.template(id).then(result => { if (active) isTemplate.value = result.enabled }).catch(() => {})
 })
 
 watch(error, (v) => {
@@ -1309,10 +1485,12 @@ boot()
         :search="searchQuery"
         :spaces="workspaces"
         :current-space-id="currentSpaceId"
+        :unread-notices="unreadNotices"
         :collapsed="railCollapsed"
         :drawer="isMobile"
         @navigate="goNav"
         @shared="closeNav(); governance = 'shared'"
+        @notifications="closeNav(); notificationOpen = true; refreshNotices()"
         @select-space="selectSpace($event.id)"
         @new-space="newSpace"
         @open-members="openMembers"
@@ -1325,6 +1503,8 @@ boot()
         <template #tree>
           <div class="tree-head">
             <span>文档</span>
+            <button v-if="canWrite && currentSpace" class="mini" @click="openWorkflow('import')">导入</button>
+            <button v-if="canWrite && currentSpace" class="mini" @click="openWorkflow('templates')">模板</button>
             <button v-if="canWrite && currentSpace" class="mini" @click="governance = 'trash'">回收站</button>
             <button
               v-if="canWrite && currentSpace"
@@ -1348,6 +1528,7 @@ boot()
             @share="openDocumentShare"
             @attachments-loaded="updateAttachmentCount"
             @attachments-uploaded="onAttachmentsUploaded"
+            @attachments-removed="onAttachmentsRemoved"
             @remove="removeDoc"
             @remove-many="removeManyDocs"
             @move="moveDocs"
@@ -1415,9 +1596,11 @@ boot()
           :workspaces="workspaces"
           :hits="recentDocs"
           :loading="hitsLoading"
+          :scope="activityScope"
           :current-doc-count="docs.length"
           @open="openHit"
           @new-space="newSpace"
+          @activity="changeActivity"
         />
 
         <!-- 搜索结果 -->
@@ -1426,8 +1609,11 @@ boot()
           :keyword="searchQuery"
           :hits="searchResults"
           :loading="hitsLoading"
+          :options="searchOptions"
+          :workspaces="workspaces"
           @open="openHit"
           @clear="onSearchInput('')"
+          @filters="updateSearchOptions"
         />
 
         <!-- 文档编辑 -->
@@ -1478,8 +1664,27 @@ boot()
                 <button v-if="docPermissions" @click="showAttachments = true">
                   附件<span v-if="currentDoc.attachmentCount"> {{ currentDoc.attachmentCount }}</span>
                 </button>
+                <button v-if="docPermissions" :aria-pressed="favorite" :disabled="workflowBusy" @click="toggleFavorite">
+                  {{ favorite ? '★ 已收藏' : '☆ 收藏' }}
+                </button>
+                <button v-if="collabReady" :aria-expanded="showComments" @click="showComments = !showComments">评论</button>
                 <button v-if="canEditDoc" @click="governance = 'versions'">版本历史</button>
+                <details v-if="docPermissions" class="doc-workflows">
+                  <summary>更多操作</summary>
+                  <div class="workflow-menu">
+                    <button type="button" @click="openWorkflow('copy', currentDoc)">创建副本</button>
+                    <button v-if="docPermissions.canManage" type="button" :disabled="workflowBusy" @click="toggleTemplate">
+                      {{ isTemplate ? '移出空间模板' : '加入空间模板' }}
+                    </button>
+                    <button type="button" :disabled="editorSyncedId !== currentDoc.id || workflowBusy" @click="exportFile('markdown')">导出 Markdown</button>
+                    <button type="button" :disabled="editorSyncedId !== currentDoc.id || workflowBusy" @click="exportFile('pdf')">打印 / 保存 PDF</button>
+                  </div>
+                </details>
               </div>
+              <p v-if="pendingImport?.id === currentDoc.id" class="import-progress">
+                {{ pendingImport.busy ? '正在导入 Markdown…' : 'Markdown 等待导入' }}
+                <button v-if="!pendingImport.busy && canEditDoc && outlineEditor" type="button" @click="onEditorSynced(currentDoc.id, outlineEditor)">导入</button>
+              </p>
             </div>
 
             <!-- 拿到协同 token 后才挂载编辑器：provider 需要它完成握手 -->
@@ -1498,11 +1703,15 @@ boot()
               :user-color="session.user.color"
               :editable="canEditDoc"
               :space-id="currentSpaceId ?? 0"
+              :comments-open="showComments"
+              :focus-thread="focusThread"
               @editor-ready="onEditorReady"
               @navigate="onNavigate"
               @access-lost="onCollabAccessLost"
               @authorized="collabWrite = $event"
               @attachments-uploaded="onAttachmentsUploaded"
+              @synced="onEditorSynced"
+              @close-comments="showComments = false"
             />
           </template>
 
@@ -1521,6 +1730,18 @@ boot()
     </div>
 
     <!-- 弹窗 -->
+    <DocumentWorkflowModal v-if="workflow" :key="workflow" :mode="workflow" :source="workflowSource"
+      :spaces="workspaces" :workspace-id="currentSpaceId" @close="workflow = undefined" @created="onWorkflowCreated" />
+    <ModalShell v-if="notificationOpen" title="文档消息" @close="notificationOpen = false">
+      <div class="notification-list">
+        <p v-if="!notices.length">暂无文档消息。</p>
+        <button v-for="notice in notices" :key="notice.id" type="button" @click="openNotice(notice)">
+          <strong>{{ notice.read ? '' : '● ' }}{{ notice.actor }} 提及了你</strong>
+          <span>{{ notice.title }}</span>
+          <small>{{ new Date(notice.createdAt).toLocaleString() }}</small>
+        </button>
+      </div>
+    </ModalShell>
     <DocumentShareModal v-if="shareTarget" :key="shareTarget.id" :doc="shareTarget" @close="shareTarget = undefined" />
     <ModalShell v-if="showAttachments && currentDoc" title="文档附件" :subtitle="currentDoc.title" @close="showAttachments = false">
       <DocumentAttachments
@@ -1529,6 +1750,7 @@ boot()
         :revision="attachmentRevisions[currentDoc.id]"
         @loaded="updateAttachmentCount"
         @uploaded="onAttachmentsUploaded"
+        @removed="onAttachmentsRemoved"
       />
     </ModalShell>
     <DocumentGovernanceModal

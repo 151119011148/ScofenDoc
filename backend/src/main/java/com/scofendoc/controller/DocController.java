@@ -9,6 +9,8 @@ import com.scofendoc.security.AuthUser;
 import com.scofendoc.security.CurrentUser;
 import com.scofendoc.service.DocumentService;
 import com.scofendoc.service.DocumentTrash;
+import com.scofendoc.service.DocumentPreferences;
+import com.scofendoc.service.DocumentCopies;
 import org.springframework.web.bind.annotation.*;
 
 import java.util.List;
@@ -27,10 +29,14 @@ public class DocController {
 
     private final DocumentService service;
     private final DocumentTrash trash;
+    private final DocumentPreferences preferences;
+    private final DocumentCopies copies;
 
-    public DocController(DocumentService service, DocumentTrash trash) {
+    public DocController(DocumentService service, DocumentTrash trash, DocumentPreferences preferences, DocumentCopies copies) {
         this.service = service;
         this.trash = trash;
+        this.preferences = preferences;
+        this.copies = copies;
     }
 
     /* ---------------- 空间 ---------------- */
@@ -58,9 +64,57 @@ public class DocController {
      */
     @GetMapping("/docs/search")
     public List<DocHitDto> search(@RequestParam(required = false) String q,
-                                  @RequestParam(defaultValue = "20") int limit) {
-        return service.searchDocs(q, limit, CurrentUser.id());
+                                  @RequestParam(defaultValue = "20") int limit,
+                                  @RequestParam(required = false) Long workspaceId,
+                                  @RequestParam(required = false) Integer days,
+                                  @RequestParam(defaultValue = "all") String scope) {
+        return service.searchDocs(q, limit, CurrentUser.id(), workspaceId, days, scope);
     }
+
+    @GetMapping("/docs/{id}/favorite")
+    public Map<String, Boolean> favorite(@PathVariable Long id) {
+        service.requireDocView(id, CurrentUser.id());
+        return Map.of("favorite", preferences.isFavorite(id, CurrentUser.id()));
+    }
+
+    @PutMapping("/docs/{id}/favorite")
+    public Map<String, Boolean> setFavorite(@PathVariable Long id, @RequestBody Favorite request) {
+        service.requireDocView(id, CurrentUser.id());
+        preferences.favorite(id, CurrentUser.id(), request.favorite());
+        return Map.of("favorite", request.favorite());
+    }
+
+    @PostMapping("/docs/{id}/visit")
+    @ResponseStatus(org.springframework.http.HttpStatus.NO_CONTENT)
+    public void visit(@PathVariable Long id) {
+        service.requireDocView(id, CurrentUser.id());
+        preferences.visit(id, CurrentUser.id());
+    }
+
+    public record Favorite(boolean favorite) {}
+
+    @GetMapping("/workspaces/{workspaceId}/templates")
+    public List<DocumentCopies.Template> templates(@PathVariable Long workspaceId) {
+        return copies.templates(workspaceId, CurrentUser.id());
+    }
+
+    @GetMapping("/docs/{id}/template")
+    public Map<String, Boolean> template(@PathVariable Long id) {
+        return Map.of("enabled", copies.isTemplate(id, CurrentUser.id()));
+    }
+
+    @PutMapping("/docs/{id}/template")
+    @ResponseStatus(org.springframework.http.HttpStatus.NO_CONTENT)
+    public void template(@PathVariable Long id, @RequestBody Template request) {
+        copies.mark(id, CurrentUser.id(), request.enabled());
+    }
+
+    @PostMapping("/docs/{id}/copy")
+    public DocDto copy(@PathVariable Long id, @RequestBody CreateDocRequest request) {
+        return copies.copy(id, request.workspaceId(), request.parentId(), request.title(), CurrentUser.id());
+    }
+
+    public record Template(boolean enabled) {}
 
     /* ---------------- 文档 ---------------- */
 

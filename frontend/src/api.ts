@@ -29,7 +29,7 @@ export interface Doc {
 
 export type DocShareRole = 'VIEWER' | 'EDITOR' | 'MANAGER'
 export interface DocPermissions { canWrite: boolean; canManage: boolean }
-export interface DocVersion { id: string; name: string; kind: string; createdAt: string }
+export interface DocVersion { id: string; name: string; kind: string; createdAt: string; actorName?: string }
 export interface SharedDoc { id: number; title: string; role: DocShareRole | 'OWNER' }
 export interface TrashEntry { id: number; parentId: number | null; title: string; deletedAt: string; cleanupPending: boolean }
 export interface ShareCandidate { userId: number; username: string; displayName: string }
@@ -37,7 +37,7 @@ export interface DocSharing {
   collaborators: (ShareCandidate & { role: DocShareRole })[]
   links: { id: number; expiresAt: string; passwordRequired: boolean }[]
 }
-export interface AttachmentFile { id: number; name: string; size: number }
+export interface AttachmentFile { id: number; name: string; size: number; preview?: '' | 'image' | 'pdf' | 'text' }
 
 /** 搜索结果 / 最近文档条目：比 Doc 多带空间名，方便跨空间展示 */
 export interface DocHit {
@@ -45,13 +45,23 @@ export interface DocHit {
   title: string
   /** 同 Doc.number，跨空间时按各自空间单独编号 */
   number?: string
-  workspaceId: number
+  workspaceId: number | null
   workspaceName: string
   parentId: number | null
   updatedAt: string
   /** 正文命中的上下文片段；标题命中或「最近更新」时为空 */
   snippet?: string | null
+  favorite?: boolean
+  visitedAt?: string | null
 }
+
+export interface SearchOptions {
+  workspaceId?: number
+  days?: number
+  scope?: 'all' | 'favorites' | 'recent'
+}
+export interface DocTemplate { id: number; title: string }
+export interface CommentNotice { id: number; docId: number; title: string; actor: string; threadId: string; createdAt: string; read: boolean }
 
 export interface User {
   id: number
@@ -155,6 +165,21 @@ async function request<T>(path: string, init?: RequestInit): Promise<T> {
   return res.json() as Promise<T>
 }
 
+async function readBinary(path: string, signal?: AbortSignal): Promise<Response> {
+  const token = getToken()
+  const response = await fetch(`${API_BASE}${path}`, {
+    headers: token ? { Authorization: `Bearer ${token}` } : {},
+    signal, cache: 'no-store',
+  })
+  if (response.ok) return response
+  if (response.status === 401) {
+    clearSession()
+    onUnauthorized?.()
+  }
+  const error = await response.json().catch(() => null)
+  throw new Error(error?.error || `无法读取文件（HTTP ${response.status}）`)
+}
+
 export const api = {
   /* 账号 */
   authConfig: () => request<AuthConfig>('/auth/config'),
@@ -235,8 +260,28 @@ export const api = {
   listDocs: (workspaceId: number) => request<Doc[]>(`/workspaces/${workspaceId}/docs`),
 
   /** 跨空间搜索文档标题；q 为空即「最近更新」，主页直接用它 */
-  searchDocs: (q: string, limit = 20) =>
-    request<DocHit[]>(`/docs/search?q=${encodeURIComponent(q)}&limit=${limit}`),
+  searchDocs: (q: string, limit = 20, options: SearchOptions = {}) => {
+    const params = new URLSearchParams({ q, limit: String(limit) })
+    if (options.workspaceId) params.set('workspaceId', String(options.workspaceId))
+    if (options.days) params.set('days', String(options.days))
+    if (options.scope) params.set('scope', options.scope)
+    return request<DocHit[]>(`/docs/search?${params}`)
+  },
+  favorite: (id: number) => request<{ favorite: boolean }>(`/docs/${id}/favorite`),
+  setFavorite: (id: number, favorite: boolean) =>
+    request<{ favorite: boolean }>(`/docs/${id}/favorite`, { method: 'PUT', body: JSON.stringify({ favorite }) }),
+  recordVisit: (id: number) => request<void>(`/docs/${id}/visit`, { method: 'POST' }),
+  templates: (space: number) => request<DocTemplate[]>(`/workspaces/${space}/templates`),
+  template: (id: number) => request<{ enabled: boolean }>(`/docs/${id}/template`),
+  setTemplate: (id: number, enabled: boolean) =>
+    request<void>(`/docs/${id}/template`, { method: 'PUT', body: JSON.stringify({ enabled }) }),
+  copyDoc: (id: number, workspaceId: number, parentId: number | null, title: string) =>
+    request<Doc>(`/docs/${id}/copy`, { method: 'POST', body: JSON.stringify({ workspaceId, parentId, title }) }),
+  mentionCandidates: (id: number) => request<ShareCandidate[]>(`/docs/${id}/mention-candidates`),
+  notifyMentions: (id: number, threadId: string, body: string) =>
+    request<void>(`/docs/${id}/mentions`, { method: 'POST', body: JSON.stringify({ threadId, body }) }),
+  notices: () => request<CommentNotice[]>('/notifications'),
+  readNotice: (id: number) => request<void>(`/notifications/${id}/read`, { method: 'POST' }),
 
   getDoc: (id: number) => request<Doc>(`/docs/${id}`),
 
@@ -286,7 +331,7 @@ export const api = {
   snapshotDoc: (id: number, name: string) =>
     request<DocVersion>(`/docs/${id}/versions`, { method: 'POST', body: JSON.stringify({ name }) }),
   previewVersion: (id: number, version: string) =>
-    request<{ text: string; truncated: boolean }>(`/docs/${id}/versions/${version}`),
+    request<{ text: string; truncated: boolean; state?: string | null }>(`/docs/${id}/versions/${version}`),
   restoreVersion: (id: number, version: string) =>
     request<{ collabKey: string }>(`/docs/${id}/versions/${version}/restore`, { method: 'POST' }),
   trash: (space: number) => request<TrashEntry[]>(`/workspaces/${space}/trash`),
@@ -298,12 +343,12 @@ export const api = {
    * 走裸二进制而不是 multipart：部分客户端网络环境（企业安全软件 / DLP / 出口设备）
    * 会把 multipart 的文件分段 RST 掉，浏览器只看到 ERR_CONNECTION_RESET。裸 body 无此问题。
    */
-  uploadImage: (file: File) =>
-    request<{ url: string }>('/images/raw', { method: 'POST', body: file }),
+  uploadImage: (file: File, docId: number) =>
+    request<{ url: string }>(`/images/raw?docId=${docId}`, { method: 'POST', body: file }),
 
   /** 图文粘贴里的外链图片：由服务端抓回转存成本站地址（浏览器直抓会撞 CORS / 防盗链） */
-  importImageByUrl: (url: string) =>
-    request<{ url: string }>('/images/from-url', {
+  importImageByUrl: (url: string, docId: number) =>
+    request<{ url: string }>(`/images/from-url?docId=${docId}`, {
       method: 'POST',
       body: JSON.stringify({ url }),
     }),
@@ -321,27 +366,19 @@ export const api = {
       { method: 'POST', body: file },
     ),
 
+  removeAttachment: (id: number) => request<void>(`/attachments/${id}`, { method: 'DELETE' }),
+  previewAttachment: async (id: number, signal?: AbortSignal) =>
+    (await readBinary(`/attachments/${id}/preview`, signal)).blob(),
+  readDocumentImage: async (path: string, signal?: AbortSignal) =>
+    (await readBinary(path, signal)).blob(),
+
   /**
    * 下载附件：下载接口要带 Bearer token，不能用普通 <a href>（不带 header 会被 401）。
    * 用 fetch 取 blob 再触发浏览器下载，并从 Content-Disposition 里取回服务端给的原始文件名。
    */
-  downloadAttachment: async (id: number): Promise<void> => {
-    const headers: Record<string, string> = {}
-    const token = getToken()
-    if (token) headers['Authorization'] = `Bearer ${token}`
-    const res = await fetch(`${API_BASE}/attachments/${id}/download`, { headers })
-    if (!res.ok) {
-      let message = `下载失败（HTTP ${res.status}）`
-      try {
-        const body = await res.json()
-        if (body?.error) message = body.error
-      } catch { /* 非 JSON 响应就用默认提示 */ }
-      if (res.status === 401) {
-        clearSession()
-        onUnauthorized?.()
-      }
-      throw new Error(message)
-    }
+  downloadAttachment: async (id: number, version?: string): Promise<void> => {
+    const query = version ? `?${new URLSearchParams({ version })}` : ''
+    const res = await readBinary(`/attachments/${id}/download${query}`)
     const blob = await res.blob()
     // filename*=UTF-8''xxx（服务端 URLEncoder 编码，+ 已被替换成 %20）
     const cd = res.headers.get('Content-Disposition') || ''

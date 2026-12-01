@@ -4,6 +4,8 @@ import com.scofendoc.entity.Attachment;
 import com.scofendoc.repository.AttachmentRepository;
 import com.scofendoc.security.CurrentUser;
 import com.scofendoc.service.DocumentService;
+import com.scofendoc.service.DocumentMedia;
+import com.scofendoc.security.ForbiddenException;
 import jakarta.servlet.http.HttpServletRequest;
 import org.springframework.beans.factory.annotation.Value;
 import org.springframework.core.io.FileSystemResource;
@@ -48,6 +50,7 @@ public class AttachmentController {
     private final AttachmentRepository repo;
     private final DocumentService documents;
     private final TransactionTemplate transactions;
+    private final DocumentMedia media;
 
     @Value("${scofendoc.attachments.dir:/var/lib/scofendoc/attachments}")
     private String attachmentsDir;
@@ -60,20 +63,22 @@ public class AttachmentController {
     @Value("${scofendoc.attachments.max-size-mb:500}")
     private long maxSizeMb;
 
-    public AttachmentController(AttachmentRepository repo, DocumentService documents, TransactionTemplate transactions) {
+    public AttachmentController(AttachmentRepository repo, DocumentService documents, TransactionTemplate transactions,
+                                DocumentMedia media) {
         this.repo = repo;
         this.documents = documents;
         this.transactions = transactions;
+        this.media = media;
     }
 
-    public record FileItem(Long id, String name, long size) {}
+    public record FileItem(Long id, String name, long size, String preview) {}
     public record DocumentFiles(boolean canUpload, List<FileItem> files) {}
 
     @GetMapping("/api/docs/{docId}/attachments")
     public DocumentFiles list(@PathVariable Long docId) {
         boolean canUpload = documents.requireDocRole(docId, CurrentUser.id()).canWrite();
-        var files = repo.findByDocIdOrderByIdDesc(docId).stream()
-                .map(a -> new FileItem(a.getId(), a.getOriginalName(), a.getSizeBytes()))
+        var files = repo.findByDocIdAndRemovedFalseOrderByIdDesc(docId).stream()
+                .map(a -> new FileItem(a.getId(), a.getOriginalName(), a.getSizeBytes(), previewKind(a)))
                 .toList();
         return new DocumentFiles(canUpload, files);
     }
@@ -205,12 +210,21 @@ public class AttachmentController {
      * 避免浏览器把 HTML/SVG 之类当页面内联渲染造成 XSS。
      */
     @GetMapping("/api/attachments/{id}/download")
-    public ResponseEntity<Resource> download(@PathVariable Long id) {
+    public ResponseEntity<Resource> download(@PathVariable Long id,
+                                             @RequestParam(required = false) String version) {
         Long userId = CurrentUser.id();
         Attachment a = repo.findById(id)
                 .orElseThrow(() -> new IllegalArgumentException("附件不存在或已被清理"));
         // 用附件的 docId 校验，而不是让请求方传——防止伪造 docId 绕过权限
-        documents.requireDocView(a.getDocId(), userId);
+        if (version == null) {
+            documents.requireDocView(a.getDocId(), userId);
+            if (a.isRemoved()) throw new ForbiddenException("附件已从当前文档移除");
+        } else {
+            var doc = documents.requireDocWrite(a.getDocId(), userId);
+            if (!media.references(doc, version, "attachment", id.toString())) {
+                throw new ForbiddenException("版本中没有此附件");
+            }
+        }
 
         Path file = Path.of(attachmentsDir, a.getStoredName());
         long length;
@@ -228,9 +242,62 @@ public class AttachmentController {
         String disposition = "attachment; filename*=UTF-8''" + encoded;
         return ResponseEntity.ok()
                 .contentType(MediaType.APPLICATION_OCTET_STREAM)
+                .cacheControl(CacheControl.noStore())
                 .contentLength(length)
                 .header(HttpHeaders.CONTENT_DISPOSITION, disposition)
                 .body(resource);
+    }
+
+    @DeleteMapping("/api/attachments/{id}")
+    @ResponseStatus(HttpStatus.NO_CONTENT)
+    public void remove(@PathVariable Long id) {
+        transactions.executeWithoutResult(status -> {
+            var file = repo.findById(id).orElseThrow(() -> new ForbiddenException("附件不存在"));
+            documents.lockDocWrite(file.getDocId(), CurrentUser.id());
+            file.setRemoved(true);
+        });
+    }
+
+    @GetMapping("/api/attachments/{id}/preview")
+    public ResponseEntity<Resource> preview(@PathVariable Long id) throws IOException {
+        var attachment = repo.findById(id).orElseThrow(() -> new ForbiddenException("附件不存在"));
+        documents.requireDocView(attachment.getDocId(), CurrentUser.id());
+        if (attachment.isRemoved()) throw new ForbiddenException("附件已从当前文档移除");
+        Path file = Path.of(attachmentsDir, attachment.getStoredName());
+        String kind = previewKind(attachment);
+        MediaType type = switch (kind) {
+            case "text" -> new MediaType("text", "plain", StandardCharsets.UTF_8);
+            case "pdf" -> {
+                try (var stream = Files.newInputStream(file)) {
+                    if (!java.util.Arrays.equals(stream.readNBytes(5), "%PDF-".getBytes(StandardCharsets.US_ASCII))) {
+                        throw new IllegalArgumentException("文件无法识别为 PDF");
+                    }
+                }
+                yield MediaType.APPLICATION_PDF;
+            }
+            case "image" -> switch (extensionOf(attachment.getOriginalName())) {
+                case "png" -> MediaType.IMAGE_PNG;
+                case "jpg", "jpeg" -> MediaType.IMAGE_JPEG;
+                case "gif" -> MediaType.IMAGE_GIF;
+                default -> MediaType.parseMediaType("image/" + extensionOf(attachment.getOriginalName()));
+            };
+            default -> throw new IllegalArgumentException("该文件支持下载后查看");
+        };
+        return ResponseEntity.ok().contentType(type).cacheControl(CacheControl.noStore())
+                .contentLength(Files.size(file))
+                .header("X-Content-Type-Options", "nosniff")
+                .header("Content-Security-Policy", "sandbox")
+                .body(new FileSystemResource(file));
+    }
+
+    private static String previewKind(Attachment a) {
+        if (a.getSizeBytes() > 25L * 1024 * 1024) return "";
+        return switch (extensionOf(a.getOriginalName())) {
+            case "png", "jpg", "jpeg", "gif", "webp", "bmp" -> "image";
+            case "pdf" -> "pdf";
+            case "txt", "md", "json", "csv", "log", "yaml", "yml" -> a.getSizeBytes() <= 1024 * 1024 ? "text" : "";
+            default -> "";
+        };
     }
 
     /** 去掉路径分隔符和首尾空白，防止原始文件名带路径穿越语义 */

@@ -10,6 +10,7 @@ const props = defineProps<{
   hits: DocHit[]
   /** 关键词命中时高亮 */
   keyword?: string
+  accessTime?: boolean
 }>()
 
 const emit = defineEmits<{ (e: 'open', hit: DocHit): void }>()
@@ -43,6 +44,7 @@ function parts(text: string): { text: string; hit: boolean }[] {
       <span class="hit-icon">📄</span>
       <span class="hit-main">
         <span class="hit-title">
+          <span v-if="hit.favorite" aria-label="已收藏">★ </span>
           <span v-if="hit.number" class="doc-no hit-no">{{ hit.number }}</span>
           <template v-for="(seg, i) in parts(hit.title)" :key="i">
             <mark v-if="seg.hit">{{ seg.text }}</mark>
@@ -60,7 +62,7 @@ function parts(text: string): { text: string; hit: boolean }[] {
           <span v-if="hit.snippet" class="hit-src">正文命中</span>
         </span>
       </span>
-      <span class="hit-time">{{ relativeTime(hit.updatedAt) }}</span>
+      <span class="hit-time">{{ relativeTime(accessTime && hit.visitedAt ? hit.visitedAt : hit.updatedAt) }}</span>
     </button>
   </div>
 </template>

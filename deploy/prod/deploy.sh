@@ -22,6 +22,18 @@ cd "$PROJECT_ROOT"
 
 log() { printf '\n\033[1;36m==> %s\033[0m\n' "$1"; }
 
+check_legacy_images() {
+  if $SSH "$HOST" 'grep -Fq "return 404; # private document images" /etc/nginx/conf.d/scofendoc.locations 2>/dev/null'; then
+    return
+  fi
+  if $SSH "$HOST" 'test -d /var/www/scofendoc-files && test -n "$(find /var/www/scofendoc-files -type f -print -quit)"'; then
+    if [[ "$TARGET" != all || "${SECURE_MEDIA_READY:-}" != 1 ]]; then
+      echo "首次启用私密图片前，请按 deploy/prod/SECURE-MEDIA.md 登记历史图片，然后执行全量发布。" >&2
+      exit 1
+    fi
+  fi
+}
+
 deploy_frontend() {
   log "构建前端（base=${PUBLIC_BASE}）"
   # MSYS_NO_PATHCONV=1：在 Git Bash 下避免把 /scofendoc/ 误转成 Windows 路径（会生成错误的 /C:/... 资源地址）
@@ -134,15 +146,16 @@ EOS
 }
 
 case "$TARGET" in
-  frontend) deploy_frontend ;;
-  backend)  ensure_env; deploy_backend;  install_units_and_restart; health_check ;;
-  collab)   ensure_env; deploy_collab;   install_units_and_restart; health_check ;;
+  frontend) check_legacy_images; deploy_frontend ;;
+  backend)  check_legacy_images; ensure_env; deploy_backend;  install_units_and_restart; health_check ;;
+  collab)   check_legacy_images; ensure_env; deploy_collab;   install_units_and_restart; health_check ;;
   all)
+    check_legacy_images
     ensure_env
-    deploy_frontend
     deploy_collab
     deploy_backend
     install_units_and_restart
+    deploy_frontend
     health_check
     ;;
   *) echo "未知目标：$TARGET（可选 all|frontend|backend|collab）" >&2; exit 1 ;;

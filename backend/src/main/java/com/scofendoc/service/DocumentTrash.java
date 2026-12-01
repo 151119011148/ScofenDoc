@@ -111,7 +111,33 @@ public class DocumentTrash {
         tx.executeWithoutResult(status -> {
             jdbc.update("DELETE FROM attachment WHERE doc_id=?", id);
             jdbc.update("DELETE FROM doc_retired_room WHERE doc_id=?", id);
+            jdbc.update("DELETE FROM doc_legacy_image WHERE doc_id=?", id);
+            jdbc.update("DELETE FROM doc_user_state WHERE doc_id=?", id);
+            jdbc.update("DELETE FROM doc_template WHERE doc_id=?", id);
+            jdbc.update("DELETE FROM doc_notification WHERE doc_id=?", id);
+            purgeImages(id);
             jdbc.update("UPDATE doc SET cleanup_complete=b'1', title='已永久删除' WHERE id=? AND purged=b'1'", id);
         });
+    }
+
+    private void purgeImages(Long doc) {
+        record Image(String id, String extension) {}
+        var images = jdbc.query("SELECT asset_id,extension FROM doc_image WHERE doc_id=? ORDER BY asset_id",
+                (r, n) -> new Image(r.getString(1), r.getString(2)), doc);
+        for (var image : images) {
+            var owners = jdbc.queryForList("SELECT doc_id FROM doc_image WHERE asset_id=? FOR UPDATE",
+                    Long.class, image.id());
+            jdbc.update("DELETE FROM doc_image WHERE doc_id=? AND asset_id=?", doc, image.id());
+            if (owners.size() != 1) continue;
+            String filename = image.id() + image.extension();
+            if (!filename.matches("[0-9a-f]{32}\\.(png|jpe?g|gif|webp|bmp)")) {
+                throw new IllegalStateException("无效的图片文件名");
+            }
+            try {
+                Files.deleteIfExists(attachments.resolve("_images").resolve(filename));
+            } catch (IOException e) {
+                throw new IllegalStateException("图片清理失败，可从回收站重试", e);
+            }
+        }
     }
 }

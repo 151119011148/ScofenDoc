@@ -49,13 +49,15 @@ public class DocumentService {
     private final CollabSearchClient collabSearch;
     private final DocumentAccess access;
     private final AttachmentRepository attachments;
+    private final DocumentPreferences preferences;
 
     public DocumentService(WorkspaceRepository workspaceRepo,
                            WorkspaceMemberRepository memberRepo,
                            DocRepository docRepo,
                            MembershipService membership,
                            JwtService jwtService,
-                           CollabSearchClient collabSearch, DocumentAccess access, AttachmentRepository attachments) {
+                           CollabSearchClient collabSearch, DocumentAccess access, AttachmentRepository attachments,
+                           DocumentPreferences preferences) {
         this.workspaceRepo = workspaceRepo;
         this.memberRepo = memberRepo;
         this.docRepo = docRepo;
@@ -64,6 +66,7 @@ public class DocumentService {
         this.collabSearch = collabSearch;
         this.access = access;
         this.attachments = attachments;
+        this.preferences = preferences;
     }
 
     /* ---------------- 空间 ---------------- */
@@ -124,7 +127,7 @@ public class DocumentService {
         // A direct share must not expose position or parent ID in a private tree.
         if (membership.roleOf(doc.getWorkspaceId(), userId) == null) {
             return new DocDto(doc.getId(), doc.getWorkspaceId(), null, doc.getTitle(), null,
-                    doc.getCollabKey(), 0, doc.getUpdatedAt(), attachments.countByDocId(doc.getId()));
+                    doc.getCollabKey(), 0, doc.getUpdatedAt(), attachments.countByDocIdAndRemovedFalse(doc.getId()));
         }
         return toDto(doc);
     }
@@ -132,7 +135,7 @@ public class DocumentService {
     /**
      * 跨空间搜索：标题 / 派生章节号 / 正文。q 为空时退化成"最近更新"，主页复用。
      *
-     * 只搜索「我加入的空间」，权限判定和列表一致，不会因为搜索绕过成员表。
+     * 搜索范围为当前空间成员权限及有效的单篇授权。
      * 正文检索委托给协同服务（它能解析 Yjs .bin）：这里只把当前用户可见、且未软删的
      * collabKey 传过去，协同服务只在这些 key 里搜，越权与软删风险在入口就被挡住。
      * 协同服务不可用时 client 返回空 Map，自动降级成原来的标题搜索，不会 500。
@@ -140,13 +143,10 @@ public class DocumentService {
      * 排序：标题命中 > 章节号命中 > 正文命中次数，最后按更新时间兜底。
      * 纯数字查询额外匹配派生章节号（搜 1.1 会命中该章及其子文档）。
      */
-    public List<DocHitDto> searchDocs(String q, int limit, Long userId) {
+    public List<DocHitDto> searchDocs(String q, int limit, Long userId, Long workspaceId, Integer days, String scope) {
         List<Long> ids = memberRepo.findByUserId(userId).stream()
                 .map(WorkspaceMember::getWorkspaceId)
                 .toList();
-        if (ids.isEmpty()) {
-            return List.of();
-        }
 
         String kw = q == null ? "" : q.trim().toLowerCase();
         int cap = Math.max(1, Math.min(limit <= 0 ? 20 : limit, 50));
@@ -155,8 +155,22 @@ public class DocumentService {
         workspaceRepo.findAllById(ids).forEach(w -> nameOf.put(w.getId(), w.getName()));
 
         // 搜索本来就查了全部可见文档：直接用这批数据算编号，不用为每个结果再查一次树
-        List<Doc> all = docRepo.findByWorkspaceIdInAndDeletedFalseOrderByUpdatedAtDesc(ids);
-        Map<Long, String> numbers = DocNumbers.of(all);
+        List<Doc> memberDocs = ids.isEmpty() ? List.of() : docRepo.findByWorkspaceIdInAndDeletedFalseOrderByUpdatedAtDesc(ids);
+        Map<Long, String> numbers = DocNumbers.of(memberDocs);
+        var prefs = preferences.ofUser(userId);
+        var candidates = new java.util.LinkedHashMap<Long, Doc>();
+        memberDocs.forEach(doc -> candidates.put(doc.getId(), doc));
+        docRepo.findAllById(access.sharedIds(userId)).stream().filter(d -> !d.isDeleted())
+                .forEach(doc -> candidates.putIfAbsent(doc.getId(), doc));
+        var minDate = days == null ? null : LocalDateTime.now().minusDays(Math.min(3650, Math.max(1, days)));
+        List<Doc> all = candidates.values().stream().filter(d -> {
+            if (workspaceId != null && (!ids.contains(workspaceId) || !workspaceId.equals(d.getWorkspaceId()))) return false;
+            if (minDate != null && d.getUpdatedAt().isBefore(minDate)) return false;
+            var pref = prefs.get(d.getId());
+            if ("favorites".equals(scope)) return pref != null && pref.favorite();
+            if ("recent".equals(scope)) return pref != null && pref.visitedAt() != null;
+            return true;
+        }).toList();
         boolean chapterQuery = kw.matches("\\d+(\\.\\d+)*");
 
         // 正文命中：只在有关键词时查；「最近更新」(q='') 不应触发全文扫描
@@ -191,15 +205,25 @@ public class DocumentService {
         }
 
         scored.sort(Comparator.comparingInt(Scored::score).reversed()
-                .thenComparing(Comparator.comparing((Scored s) -> s.doc().getUpdatedAt()).reversed()));
+                .thenComparing(Comparator.comparing((Scored s) -> "recent".equals(scope)
+                        ? prefs.get(s.doc().getId()).visitedAt() : s.doc().getUpdatedAt()).reversed()));
 
         return scored.stream()
+                .filter(s -> docRepo.findByIdAndDeletedFalse(s.doc().getId())
+                        .filter(doc -> Objects.equals(doc.getCollabKey(), s.doc().getCollabKey()))
+                        .filter(doc -> access.role(doc, userId) != null).isPresent())
                 .limit(cap)
-                .map(s -> new DocHitDto(
-                        s.doc().getId(), s.doc().getTitle(), numbers.get(s.doc().getId()),
-                        s.doc().getWorkspaceId(),
-                        nameOf.getOrDefault(s.doc().getWorkspaceId(), ""),
-                        s.doc().getParentId(), s.doc().getUpdatedAt(), s.snippet()))
+                .map(s -> {
+                    Doc doc = s.doc();
+                    boolean member = nameOf.containsKey(doc.getWorkspaceId()) &&
+                            membership.roleOf(doc.getWorkspaceId(), userId) != null;
+                    var pref = prefs.get(doc.getId());
+                    return new DocHitDto(doc.getId(), doc.getTitle(), member ? numbers.get(doc.getId()) : null,
+                            member ? doc.getWorkspaceId() : null,
+                            member ? nameOf.get(doc.getWorkspaceId()) : "分享给我",
+                            member ? doc.getParentId() : null, doc.getUpdatedAt(), s.snippet(),
+                            pref != null && pref.favorite(), pref == null ? null : pref.visitedAt());
+                })
                 .toList();
     }
 
@@ -442,7 +466,7 @@ public class DocumentService {
      */
     private DocDto toDto(Doc d) {
         List<Doc> all = docRepo.findByWorkspaceIdAndDeletedFalseOrderBySortOrderAscIdAsc(d.getWorkspaceId());
-        return toDto(d, DocNumbers.of(all).get(d.getId()), attachments.countByDocId(d.getId()));
+        return toDto(d, DocNumbers.of(all).get(d.getId()), attachments.countByDocIdAndRemovedFalse(d.getId()));
     }
 
     private DocDto toDto(Doc d, String number, long attachmentCount) {
