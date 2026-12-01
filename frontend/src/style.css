@@ -296,10 +296,6 @@ body {
 .workflow-actions button, .workflow-actions select { border: 1px solid var(--line); border-radius: 6px; padding: 4px 8px; background: #fff; }
 .workflow-actions button[aria-pressed="true"] { color: var(--brand); border-color: var(--brand); }
 .search-filters { margin: 10px 0; }
-.doc-workflows { position: relative; }
-.doc-workflows summary { list-style: none; cursor: pointer; border: 1px solid var(--line); border-radius: 6px; padding: 5px 9px; }
-.workflow-menu { position: absolute; top: calc(100% + 4px); left: 0; z-index: 70; display: grid; gap: 4px; width: max-content; background: #fff; padding: 6px; border: 1px solid var(--line); border-radius: 6px; }
-.workflow-menu button { text-align: left; }
 .notification-list { display: grid; gap: 8px; }
 .notification-list button { display: grid; gap: 3px; text-align: left; padding: 8px; border: 1px solid var(--line); border-radius: 6px; background: #fff; cursor: pointer; }
 .notification-list small { color: var(--text-2); }
@@ -486,20 +482,63 @@ body {
 
 .doc-actions {
   display: flex;
+  align-items: center;
+  flex-wrap: wrap;
   gap: 8px;
   margin-top: 6px;
 }
-.doc-actions button {
+.doc-actions button,
+.doc-workflows > summary {
   border: 1px solid var(--line);
   background: #fff;
   border-radius: 6px;
   height: 28px;
   padding: 0 10px;
+  font-family: inherit;
   font-size: 12px;
+  line-height: normal;
   color: var(--text-2);
   cursor: pointer;
 }
-.doc-actions button:hover { color: var(--brand); border-color: var(--brand); }
+.doc-actions button:hover,
+.doc-workflows > summary:hover,
+.doc-workflows[open] > summary { color: var(--brand); border-color: var(--brand); }
+
+.doc-workflows { position: relative; }
+.doc-workflows > summary {
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+  list-style: none;
+}
+.doc-workflows > summary::-webkit-details-marker { display: none; }
+.doc-workflows > summary::after {
+  content: '';
+  width: 5px;
+  height: 5px;
+  border: solid currentColor;
+  border-width: 0 1px 1px 0;
+  transform: translateY(-1px) rotate(45deg);
+}
+.doc-workflows[open] > summary::after { transform: translateY(1px) rotate(225deg); }
+.doc-workflows > summary:focus-visible {
+  outline: 2px solid var(--brand);
+  outline-offset: 2px;
+}
+.workflow-menu {
+  position: absolute;
+  top: calc(100% + 4px);
+  left: 0;
+  z-index: 70;
+  display: grid;
+  gap: 4px;
+  width: max-content;
+  background: #fff;
+  padding: 6px;
+  border: 1px solid var(--line);
+  border-radius: 6px;
+}
+.workflow-menu button { text-align: left; }
 
 .hint {
   max-width: 520px;
@@ -3072,7 +3111,8 @@ body {
   .title-input { font-size: 20px; padding-bottom: 8px; }
   .doc-no-lg { font-size: 20px; }
   .doc-actions { gap: 6px; }
-  .doc-actions button { height: 32px; }
+  .doc-actions button,
+  .doc-workflows > summary { height: 32px; }
 
   /* 编辑区通栏：去掉卡片的边框和圆角，正文占满整屏 */
   .collab {
