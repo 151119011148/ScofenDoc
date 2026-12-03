@@ -156,10 +156,14 @@ export async function exportMarkdown(editor: Editor, docId: number, title: strin
   html.body.setAttribute('data-export-doc', String(docId))
   await localizeImages(html, docId)
   const markdown = Array.from(html.body.childNodes, renderMarkdown).join('').trim()
-  const url = URL.createObjectURL(new Blob([markdown + '\n'], { type: 'text/markdown;charset=utf-8' }))
+  downloadDocument(new Blob([markdown + '\n'], { type: 'text/markdown;charset=utf-8' }), title, 'md')
+}
+
+export function downloadDocument(blob: Blob, title: string, extension: 'md' | 'docx') {
+  const url = URL.createObjectURL(blob)
   const link = document.createElement('a')
   link.href = url
-  link.download = (title.replace(/[\\/:*?"<>|\u0000-\u001f]/g, '_').slice(0, 140) || '文档') + '.md'
+  link.download = (title.replace(/[\\/:*?"<>|\u0000-\u001f]/g, '_').slice(0, 140).trim() || '文档') + '.' + extension
   document.body.append(link)
   link.click()
   link.remove()

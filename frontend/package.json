@@ -25,6 +25,7 @@
     "@tiptap/extension-underline": "^2.27.3",
     "@tiptap/starter-kit": "^2.11.5",
     "@tiptap/vue-3": "^2.11.5",
+    "docx": "^9.16.2",
     "dompurify": "3.4.17",
     "marked": "16.4.2",
     "mermaid": "^11.17.2",

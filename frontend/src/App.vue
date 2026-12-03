@@ -820,13 +820,18 @@ async function onEditorSynced(id: number, editor: Editor) {
   finally { job.busy = false }
 }
 
-async function exportFile(format: 'markdown' | 'pdf') {
+async function exportFile(format: 'markdown' | 'pdf' | 'word') {
   const doc = currentDoc.value
   const editor = outlineEditor.value
   if (!doc || !editor || editorSyncedId.value !== doc.id || workflowBusy.value) return
   workflowBusy.value = true
   try {
-    await (format === 'markdown' ? exportMarkdown(editor, doc.id, doc.title) : printDocument(editor, doc.id, doc.title))
+    if (format === 'word') {
+      const { exportWord } = await import('./documentWord')
+      const warning = await exportWord(editor, doc.id, doc.title)
+      flash(warning ? 'Word 已导出，' + warning : 'Word 已导出')
+    } else if (format === 'markdown') await exportMarkdown(editor, doc.id, doc.title)
+    else await printDocument(editor, doc.id, doc.title)
   } catch (e) { showError(e) }
   finally { workflowBusy.value = false }
 }
@@ -1690,6 +1695,7 @@ boot()
                       {{ isTemplate ? '移出空间模板' : '加入空间模板' }}
                     </button>
                     <button type="button" :disabled="editorSyncedId !== currentDoc.id || workflowBusy" @click="exportFile('markdown')">导出 Markdown</button>
+                    <button type="button" :disabled="editorSyncedId !== currentDoc.id || workflowBusy" @click="exportFile('word')">导出 Word</button>
                     <button type="button" :disabled="editorSyncedId !== currentDoc.id || workflowBusy" @click="exportFile('pdf')">打印 / 保存 PDF</button>
                   </div>
                 </details>
