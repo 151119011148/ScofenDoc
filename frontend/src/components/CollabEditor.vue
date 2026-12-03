@@ -1376,14 +1376,18 @@ onMounted(() => {
         }
         return false
       },
-      /** 拖文件进正文：图片走配图上传，其它文件走附件上传；插入位置取鼠标落点 */
+      /** 拖动图片时插入配图，SVG 和其他文件作为附件插入 */
       handleDrop: (view, event, _slice, moved) => {
         if (moved || !props.editable) return false
         const all = Array.from(event.dataTransfer?.files ?? [])
         if (!all.length) return false
-        const images = all.filter((f) => f.type.startsWith('image/'))
-        const others = all.filter((f) => !f.type.startsWith('image/'))
-        if (!images.length && !others.length) return false
+        const images: File[] = []
+        const others: File[] = []
+        for (const file of all) {
+          const isSvg = file.type === 'image/svg+xml' || /\.svg$/i.test(file.name)
+          const destination = file.type.startsWith('image/') && !isSvg ? images : others
+          destination.push(file)
+        }
         event.preventDefault()
         const at = view.posAtCoords({ left: event.clientX, top: event.clientY })?.pos ?? view.state.selection.from
         if (images.length) void uploadAndInsert(images, at)
@@ -1720,7 +1724,7 @@ function onContentClick(e: MouseEvent) {
       @change="onImageInputChange"
     />
 
-    <!-- 附件选择框：隐藏，由斜杠/＋ 菜单「附件」触发；接受任意文件类型（危险扩展名由后端挡） -->
+    <!-- 由编辑器工具栏和插入菜单打开的附件选择框 -->
     <input
       ref="attachmentInput"
       class="image-file-input"

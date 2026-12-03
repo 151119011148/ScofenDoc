@@ -26,26 +26,14 @@ import java.time.format.DateTimeFormatter;
 import java.util.Locale;
 import java.util.List;
 import java.util.Map;
-import java.util.Set;
 import java.util.UUID;
 
 /**
- * 正文附件上传/下载。
- *
- * 与图片的区别：图片是公开静态资源（Nginx 直接托管），附件可能含敏感内容，
- * 所以文件本体落在独立目录（不进 Nginx 的 /scofendoc/files/ 映射），
- * 只能通过这里带鉴权取回，并按文档所属空间做成员权限校验。
+ * 文档附件上传、下载和预览按文档权限校验，文件存放在私有目录。
  * 正文（Yjs）里只存 { id, name, size }，不存文件字节。
  */
 @RestController
 public class AttachmentController {
-
-    /**
-     * 危险扩展名：即使只以 attachment 下载，也不留可执行/可渲染的脚本文件
-     */
-    private static final Set<String> BLOCKED_EXT = Set.of(
-            "html", "htm", "xhtml", "svg", "js", "mjs", "jsp", "jspx", "php",
-            "asp", "aspx", "exe", "dll", "sh", "bat", "cmd", "ps1", "vbs", "jar");
 
     private final AttachmentRepository repo;
     private final DocumentService documents;
@@ -116,7 +104,7 @@ public class AttachmentController {
      * 直接 RST 掉，浏览器表现为 ERR_CONNECTION_RESET，Nginx 日志里是
      * "recv() failed (104: Connection reset by peer)"；换成裸 body 后恢复正常。
      * 文件名放在 query 上（前端 encodeURIComponent 后传，Spring 自动解码），
-     * 大小上限、危险扩展名、流式落盘等规则与 multipart 版本完全一致。
+     * 文件大小和流式落盘规则与 multipart 版本一致。
      *
      * multipart 的 /api/attachments 保留，兼容旧前端与既有调用方。
      */
@@ -138,11 +126,6 @@ public class AttachmentController {
     private Map<String, Object> persist(Long docId, Long userId, String original,
                                         String contentType, java.io.InputStream in) throws IOException {
         long maxBytes = maxSizeMb * 1024L * 1024L;
-        String ext = extensionOf(original);
-        if (BLOCKED_EXT.contains(ext)) {
-            throw new IllegalArgumentException("不允许上传 ." + ext + " 类型的文件");
-        }
-
         String month = LocalDate.now().format(DateTimeFormatter.ofPattern("yyyyMM"));
         String stored = UUID.randomUUID().toString().replace("-", "");
         Path dir = Path.of(attachmentsDir, month);
@@ -245,6 +228,7 @@ public class AttachmentController {
                 .cacheControl(CacheControl.noStore())
                 .contentLength(length)
                 .header(HttpHeaders.CONTENT_DISPOSITION, disposition)
+                .header("Content-Security-Policy", "sandbox")
                 .body(resource);
     }
 
