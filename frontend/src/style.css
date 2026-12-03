@@ -797,6 +797,43 @@ body {
   transition: box-shadow 0.16s ease;
 }
 .ProseMirror img:hover { box-shadow: 0 2px 14px rgba(31, 35, 41, 0.16); }
+.ProseMirror .document-image-frame {
+  position: relative;
+  width: fit-content;
+  max-width: 100%;
+  margin: 18px auto;
+}
+.ProseMirror .document-image-frame img {
+  margin: 0 auto;
+}
+.ProseMirror .document-image-frame.is-resized img {
+  width: 100%;
+}
+.document-image-resize {
+  position: absolute;
+  right: 0;
+  bottom: 0;
+  width: 20px;
+  height: 20px;
+  transform: translate(35%, 35%);
+  border: 1px solid #3370ff;
+  border-radius: 4px;
+  background: #fff;
+  cursor: nwse-resize;
+  touch-action: none;
+  user-select: none;
+  opacity: 0;
+}
+.document-image-resize::after {
+  content: '↘';
+  color: #2458cc;
+}
+.document-image-frame:hover .document-image-resize,
+.document-image-resize:focus-visible,
+.document-image-resize:active,
+.ProseMirror-selectednode .document-image-resize {
+  opacity: 1;
+}
 .ProseMirror img.ProseMirror-selectednode {
   outline: 2px solid #3370ff;
   outline-offset: 2px;
