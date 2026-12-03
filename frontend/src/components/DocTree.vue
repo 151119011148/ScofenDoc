@@ -6,6 +6,8 @@ import DocumentAttachments from './DocumentAttachments.vue'
 const props = defineProps<{
   docs: Doc[]
   currentId: number | null
+  storageKey?: string
+  restoreInitialFolds?: boolean
   /** 拖拽/接口进行中时禁用交互，避免连点造成错乱 */
   disabled?: boolean
   /** 只读（空间角色为 VIEWER）：隐藏写操作入口，也禁用拖拽与双击改名 */
@@ -47,9 +49,26 @@ const childMap = computed(() => {
   return map
 })
 
-const expanded = ref<Set<number>>(new Set())
+function loadCollapsedIds(): Set<number> {
+  try {
+    const stored = props.storageKey && localStorage.getItem(props.storageKey)
+    const ids: unknown = stored ? JSON.parse(stored) : []
+    if (Array.isArray(ids)) {
+      return new Set(ids.filter((id): id is number => typeof id === 'number' && Number.isSafeInteger(id) && id > 0))
+    }
+  } catch {
+    // 存储不可用或内容损坏时按首次打开处理
+  }
+  return new Set()
+}
+
+const collapsed = ref(loadCollapsedIds())
+const temporarilyExpanded = ref(new Set<number>())
 const attachmentDocId = ref<number | null>(null)
-const hasInitExpand = ref(false)
+
+function isExpanded(id: number) {
+  return !collapsed.value.has(id) || temporarilyExpanded.value.has(id)
+}
 
 // 拍平成带深度的行，配合展开状态渲染（比递归组件更直观可控）
 const rows = computed(() => {
@@ -58,29 +77,23 @@ const rows = computed(() => {
     for (const doc of childMap.value.get(parent) ?? []) {
       const children = childMap.value.get(doc.id) ?? []
       out.push({ doc, depth, hasChildren: children.length > 0, hasAttachments: (doc.attachmentCount ?? 0) > 0 })
-      if (expanded.value.has(doc.id)) walk(doc.id, depth + 1)
+      if (children.length && isExpanded(doc.id)) walk(doc.id, depth + 1)
     }
   }
   walk(null, 0)
   return out
 })
 
-// 首次拿到数据时，把所有父节点默认展开
-watch(
-  () => props.docs,
-  (docs) => {
-    if (hasInitExpand.value || docs.length === 0) return
-    const parents = new Set(docs.map((d) => d.parentId).filter((x): x is number => x !== null))
-    expanded.value = new Set(parents)
-    hasInitExpand.value = true
-  },
-  { immediate: true },
-)
-
 function toggle(id: number) {
-  const next = new Set(expanded.value)
-  next.has(id) ? next.delete(id) : next.add(id)
-  expanded.value = next
+  if (isExpanded(id)) collapsed.value.add(id)
+  else collapsed.value.delete(id)
+  temporarilyExpanded.value.delete(id)
+  if (!props.storageKey) return
+  try {
+    localStorage.setItem(props.storageKey, JSON.stringify(Array.from(collapsed.value)))
+  } catch {
+    // 本次会话仍可正常展开、折叠
+  }
 }
 
 function toggleAttachments(id: number) {
@@ -89,10 +102,8 @@ function toggleAttachments(id: number) {
 
 // 选中一个尚未展开的父节点时自动展开，省一次点击
 function select(doc: Doc) {
+  if (childMap.value.has(doc.id) && collapsed.value.has(doc.id)) temporarilyExpanded.value.add(doc.id)
   emit('select', doc)
-  if ((childMap.value.get(doc.id) ?? []).length > 0 && !expanded.value.has(doc.id)) {
-    expanded.value = new Set([...expanded.value, doc.id])
-  }
 }
 
 /* ---------------- Shift / Ctrl 多选 ---------------- */
@@ -310,7 +321,7 @@ function onDrop(e: DragEvent, target: Doc) {
   if (zone === 'inside') {
     const index = siblingsOf(target.id).length
     resetDrag()
-    expanded.value = new Set([...expanded.value, target.id])
+    if (collapsed.value.has(target.id)) temporarilyExpanded.value.add(target.id)
     emit('move', { docs: moving, parentId: target.id, index })
     return
   }
@@ -416,20 +427,30 @@ function flashRow(id: number) {
 
 /**
  * 定位到指定文档（默认当前文档）。
- * 祖先被收起时目标行根本不在 DOM 里，先展开再看。
+ * 打开其他文档时临时展开路径，恢复侧栏时使用已有的折叠状态。
  */
-async function reveal(id: number | null = props.currentId) {
+async function reveal(id: number | null = props.currentId, expandAncestors = true) {
   if (id === null || !byId.value.has(id)) return
   const chain = ancestorIds(id)
-  if (chain.some((x) => !expanded.value.has(x))) {
-    expanded.value = new Set([...expanded.value, ...chain])
+  if (expandAncestors) {
+    const currentId = props.currentId
+    const next = new Set(chain.filter(parent => collapsed.value.has(parent)))
+    if (temporarilyExpanded.value.has(id)) next.add(id)
+    temporarilyExpanded.value = next
     await nextTick()
+    if (props.currentId !== currentId) return
   }
   // 拿不到行说明 DOM 还没落地（首帧 / 组件刚挂载），这次不算定位过，
   // 留给下一次触发或 onMounted 重试 —— 否则这一篇会被记成「已定位」，再也不动
   const el = rowOf(id)
-  if (!el) return
-  if (revealRow(el)) flashRow(id)
+  if (el) {
+    if (revealRow(el)) flashRow(id)
+  } else {
+    // 恢复保存的折叠时，定位到最近可见的祖先
+    const parent = chain.map(rowOf).find(visible => visible !== null)
+    if (!parent || expandAncestors) return
+    revealRow(parent)
+  }
   revealedId = id
 }
 
@@ -440,19 +461,20 @@ watch(
     const id = props.currentId
     if (id === null) {
       revealedId = null
+      temporarilyExpanded.value.clear()
       return
     }
     if (id === revealedId) return
     // 列表可能晚于「打开文档」到达，没这篇就先不动，等下次
     if (!byId.value.has(id)) return
-    reveal(id)
+    void reveal(id, !props.restoreInitialFolds)
   },
   { immediate: true, flush: 'post' },
 )
 
 // immediate 那次在 setup 阶段跑，DOM 还没挂上：挂载后再补一次
 onMounted(() => {
-  if (props.currentId !== null && props.currentId !== revealedId) reveal()
+  if (props.currentId !== null && props.currentId !== revealedId) void reveal(props.currentId, !props.restoreInitialFolds)
 })
 
 defineExpose({ reveal })
@@ -575,7 +597,7 @@ onBeforeUnmount(() => {
             'drop-after': dropId === row.doc.id && dropZone === 'after',
             'drop-inside': dropId === row.doc.id && dropZone === 'inside',
             // 收起（还有子文档没展开）：三角常驻，一眼看出这层被收起来了
-            collapsed: row.hasChildren && !expanded.has(row.doc.id),
+            collapsed: row.hasChildren && !isExpanded(row.doc.id),
           },
         ]"
         :style="{ '--tree-indent': `${8 + row.depth * 14}px` }"
@@ -593,11 +615,11 @@ onBeforeUnmount(() => {
         <button
           v-if="row.hasChildren"
           class="twist"
-          :class="{ open: expanded.has(row.doc.id) }"
+          :class="{ open: isExpanded(row.doc.id) }"
           type="button"
-          :title="expanded.has(row.doc.id) ? `折叠「${row.doc.title}」` : `展开「${row.doc.title}」`"
-          :aria-label="expanded.has(row.doc.id) ? `折叠「${row.doc.title}」` : `展开「${row.doc.title}」`"
-          :aria-expanded="expanded.has(row.doc.id)"
+          :title="isExpanded(row.doc.id) ? `折叠「${row.doc.title}」` : `展开「${row.doc.title}」`"
+          :aria-label="isExpanded(row.doc.id) ? `折叠「${row.doc.title}」` : `展开「${row.doc.title}」`"
+          :aria-expanded="isExpanded(row.doc.id)"
           @click.stop="toggle(row.doc.id)"
           @dblclick.stop
         />

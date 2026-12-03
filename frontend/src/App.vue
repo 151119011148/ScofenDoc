@@ -375,10 +375,13 @@ const railCollapsed = computed(() => sidebarCollapsed.value && !isMobile.value)
  * 树一直在 DOM 里（抽屉是靠 transform 藏起来的），滚过的位置会保留，
  * 不主动定位的话拉开来可能正好停在不相关的一段。
  */
-const docTreeEl = ref<{ reveal: (id?: number | null) => void } | null>(null)
-watch([navOpen, railCollapsed], ([open, collapsed]) => {
-  if (!open && collapsed) return
-  nextTick(() => docTreeEl.value?.reveal())
+const docTreeEl = ref<{ reveal: (id?: number | null, expandAncestors?: boolean) => void } | null>(null)
+const docTreeStorageKey = computed(() => `scofendoc.doc-tree.collapsed.${session.value?.user.id}.${currentSpaceId.value}`)
+const docsForTree = computed(() => docs.value.filter(doc => doc.workspaceId === currentSpaceId.value))
+const restoringTreeDocId = ref<number | null>(null)
+watch([navOpen, railCollapsed], ([open, collapsed], [, wasCollapsed]) => {
+  if (!open && !(wasCollapsed && !collapsed)) return
+  nextTick(() => docTreeEl.value?.reveal(undefined, false))
 })
 
 /** 手机顶栏标题：优先当前文档（带章节号），其次空间名 */
@@ -1357,6 +1360,11 @@ function logout() {
 async function boot() {
   if (!session.value) return
   const bootParams = new URLSearchParams(location.search)
+  const bootDocId = Number(bootParams.get('doc'))
+  const navigation = performance.getEntriesByType('navigation')[0] as PerformanceNavigationTiming | undefined
+  if (bootDocId > 0 && (navigation?.type === 'reload' || navigation?.type === 'back_forward')) {
+    restoringTreeDocId.value = bootDocId
+  }
   // 先按 URL 定视图，再加载数据：loadDocs 里的 syncUrl 会看当前 view 决定是否保留 doc 参数，
   // 顺序反了会把 ?doc= 冲掉，分享链接就退回主页了
   const wantsDoc = !!bootParams.get('doc')
@@ -1406,6 +1414,8 @@ async function boot() {
     if (session.value) showError(e)
   } finally {
     loading.value = false
+    await nextTick()
+    restoringTreeDocId.value = null
   }
 }
 
@@ -1517,7 +1527,10 @@ boot()
           </div>
           <DocTree
             ref="docTreeEl"
-            :docs="docs"
+            :key="docTreeStorageKey"
+            :storage-key="docTreeStorageKey"
+            :restore-initial-folds="restoringTreeDocId !== null && restoringTreeDocId === currentDocId"
+            :docs="docsForTree"
             :current-id="currentDocId"
             :disabled="moving"
             :readonly="!canWrite"
