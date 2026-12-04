@@ -1373,7 +1373,7 @@ defineExpose({ openThread, closeThread })
 </template>
 
 <style scoped>
-.comment-sidebar { position: fixed; top: 60px; right: 12px; bottom: 16px; z-index: 65; width: min(320px, calc(100vw - 24px)); background: var(--panel, #fff); border: 1px solid var(--line); border-radius: 8px; box-shadow: 0 10px 26px #17254c26; padding: 12px; overflow: auto; }
+.comment-sidebar { position: fixed; top: var(--workspace-overlay-top, 60px); right: 12px; bottom: 16px; z-index: 65; width: min(320px, calc(100vw - 24px)); background: var(--panel, #fff); border: 1px solid var(--line); border-radius: 8px; box-shadow: 0 10px 26px #17254c26; padding: 12px; overflow: auto; }
 .comment-sidebar header { display: flex; justify-content: space-between; align-items: center; margin-bottom: 8px; }
 .comment-sidebar-item { display: grid; text-align: left; width: 100%; margin: 8px 0; padding: 8px; gap: 4px; overflow-wrap: anywhere; }
 .comment-sidebar-item small { color: var(--text-2); }

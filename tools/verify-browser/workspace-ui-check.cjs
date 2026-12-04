@@ -164,6 +164,7 @@ async function main() {
     assert.ok(await page.$eval('.find-panel', element => element.getBoundingClientRect().top >= 68))
     await menu(); assert.equal(await page.$('.find-panel'), null); await page.keyboard.press('Escape')
     await action('文档评论'); await page.waitForSelector('.comment-sidebar')
+    assert.equal(await page.evaluate(() => document.querySelector('.comment-sidebar').getBoundingClientRect().top >= document.querySelector('.workspace-topbar').getBoundingClientRect().bottom), true)
     await menu()
     assert.equal(await page.$eval('.document-menu-popup', element => {
       const box = element.getBoundingClientRect()
@@ -186,7 +187,9 @@ async function main() {
     assert.equal(await page.evaluate(() => document.documentElement.scrollWidth <= innerWidth), true, 'No mobile horizontal overflow')
     await menu(); await (await button('下载为')).click(); await page.screenshot({ path: path.join(output, 'mobile-menu.png') })
     await page.keyboard.press('Escape')
-    await action('文档评论'); await page.waitForSelector('.comment-sidebar'); await page.click('[aria-label="关闭评论"]')
+    await action('文档评论'); await page.waitForSelector('.comment-sidebar')
+    assert.equal(await page.evaluate(() => document.querySelector('.comment-sidebar').getBoundingClientRect().top >= document.querySelector('.workspace-topbar').getBoundingClientRect().bottom), true)
+    await page.click('[aria-label="关闭评论"]')
     await page.click('.m-menu'); await page.waitForSelector('.nav-rail.drawer-open')
     await page.waitForFunction(() => Math.abs(document.querySelector('.nav-rail').getBoundingClientRect().left) < 1)
     await page.screenshot({ path: path.join(output, 'mobile-navigation.png') })
