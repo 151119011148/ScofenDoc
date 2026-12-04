@@ -2,7 +2,7 @@
 import { nextTick, onBeforeUnmount, onMounted, ref } from 'vue'
 import AppIcon from './AppIcon.vue'
 
-export type DocumentAction = 'focus' | 'outline' | 'find' | 'favorite' | 'attachments' | 'child' | 'copy' | 'template'
+export type DocumentAction = 'focus' | 'outline' | 'find' | 'favorite' | 'attachments' | 'comments' | 'child' | 'copy' | 'template'
   | 'word' | 'markdown' | 'pdf' | 'versions' | 'share' | 'members' | 'info'
 export type PageWidth = 'narrow' | 'standard' | 'wide'
 const props = defineProps<{
@@ -10,7 +10,7 @@ const props = defineProps<{
   isTeam: boolean; busy: boolean; exportReady: boolean; attachmentCount: number
   pageWidth: PageWidth; focused: boolean; outlineCollapsed: boolean
 }>()
-const emit = defineEmits<{ (e: 'action', action: DocumentAction): void; (e: 'width', width: PageWidth): void }>()
+const emit = defineEmits<{ (e: 'action', action: DocumentAction): void; (e: 'width', width: PageWidth): void; (e: 'open'): void }>()
 const root = ref<HTMLElement>()
 const trigger = ref<HTMLButtonElement>()
 const open = ref(false)
@@ -33,6 +33,7 @@ async function showSubmenu(value: string, focus = false) {
 }
 async function toggle(focus = false) {
   if (open.value && !focus) { close(); return }
+  emit('open')
   open.value = true
   if (focus) { await nextTick(); root.value?.querySelector<HTMLButtonElement>('.document-menu-popup button')?.focus() }
 }
@@ -87,6 +88,7 @@ onBeforeUnmount(() => document.removeEventListener('pointerdown', outside))
       <div class="document-menu-group" @mouseenter="submenu = ''">
         <button type="button" role="menuitemcheckbox" :aria-checked="favorite" :disabled="busy" @click="action('favorite')"><AppIcon name="star" /><span>{{ favorite ? '取消收藏' : '添加到收藏' }}</span><AppIcon v-if="favorite" name="check" :size="16" /></button>
         <button type="button" role="menuitem" @click="action('attachments')"><AppIcon name="attachment" /><span>文档附件</span><small v-if="attachmentCount">{{ attachmentCount }}</small></button>
+        <button type="button" role="menuitem" @click="action('comments')"><AppIcon name="comment" /><span>文档评论</span></button>
         <button v-if="canCreate" type="button" role="menuitem" @click="action('child')"><AppIcon name="plus" /><span>新建子文档</span></button>
         <button v-if="canManage" type="button" role="menuitem" :disabled="busy" @click="action('template')"><AppIcon name="template" /><span>{{ template ? '移出空间模板' : '保存为空间模板' }}</span></button>
         <button type="button" role="menuitem" @click="action('copy')"><AppIcon name="copy" /><span>创建副本</span></button>

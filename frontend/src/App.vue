@@ -894,6 +894,7 @@ function documentAction(action: DocumentAction) {
     case 'find': findOpen.value = true; break
     case 'favorite': void toggleFavorite(); break
     case 'attachments': showAttachments.value = true; break
+    case 'comments': showComments.value = !showComments.value; break
     case 'child': void createDoc(doc.id); break
     case 'copy': openWorkflow('copy', doc); break
     case 'template': void toggleTemplate(); break
@@ -1706,7 +1707,7 @@ boot()
             <DocumentMenu v-if="docPermissions" :key="currentDoc.id" :favorite="favorite" :template="isTemplate" :can-manage="docPermissions.canManage"
               :can-edit="canEditDoc" :can-create="canWrite" :is-team="isTeam" :busy="workflowBusy" :export-ready="editorSyncedId === currentDoc.id"
               :attachment-count="currentDoc.attachmentCount || 0" :page-width="pageWidth" :focused="focusMode" :outline-collapsed="compactLayout ? !outlineOpen : outlineCollapsed"
-              @action="documentAction" @width="setPageWidth" />
+              @action="documentAction" @width="setPageWidth" @open="findOpen = false" />
             <span class="topbar-divider" />
             <button type="button" class="icon-button doc-find-trigger" title="查找和替换 (Ctrl F)" aria-label="查找和替换" :disabled="!outlineEditor" @click="findOpen = true"><AppIcon name="search" /></button>
             <button v-if="canWrite" type="button" class="icon-button doc-new-trigger" title="新建子文档" aria-label="新建子文档" @click="createDoc(currentDoc.id)"><AppIcon name="plus" /></button>
