@@ -1,0 +1,213 @@
+/** Local UI regression with a real collaboration server and fixture APIs.
+ * node tools/verify-browser/workspace-ui-check.cjs <production-dist> [output-directory] [content.json]
+ * Does not sign into, modify or download content from production.
+ */
+const assert = require('node:assert/strict')
+const fs = require('node:fs')
+const path = require('node:path')
+const os = require('node:os')
+const http = require('node:http')
+const puppeteer = require('puppeteer-core')
+const root = path.resolve(__dirname, '../..')
+const { Server } = require(path.join(root, 'collab/node_modules/@hocuspocus/server'))
+const Y = require(path.join(root, 'collab/node_modules/yjs'))
+const dist = path.resolve(process.argv[2] || path.join(root, 'frontend/dist'))
+const output = process.argv[3] || fs.mkdtempSync(path.join(os.tmpdir(), 'scofendoc-workspace-'))
+fs.mkdirSync(output, { recursive: true })
+const origin = 'http://127.0.0.1:15185'
+const text = value => ({ type: 'text', text: value })
+const paragraph = value => ({ type: 'paragraph', content: [text(value)] })
+const content = process.argv[4] ? JSON.parse(fs.readFileSync(process.argv[4], 'utf8')) : {
+  type: 'doc', content: [
+    { type: 'heading', attrs: { level: 1 }, content: [text('需求分析')] },
+    paragraph('在统一工作区维护产品结构、设计资料与交付内容。'),
+    { type: 'table', content: ['角色|主要场景|系统约束', '管理员|维护分类与结构|在当前空间内操作', '编辑者|维护文档与文件|校验源版本和权限'].map(line => ({
+      type: 'tableRow', content: line.split('|').map(value => ({ type: 'tableCell', content: [paragraph(value)] })),
+    })) },
+    { type: 'image', attrs: { src: '/api/docs/687/images/' + 'a'.repeat(32), alt: '方案图' } },
+    ...Array.from({ length: 18 }, (_, i) => [
+      { type: 'heading', attrs: { level: 2 }, content: [text('系统设计 ' + (i + 1))] },
+      ...Array.from({ length: 3 }, () => paragraph('通过明确的版本、权限和协作规则，保持产品结构与设计资料一致。')),
+    ]).flat(),
+  ],
+}
+let viewer = false
+const savedDocuments = new Map()
+const collaboration = Server.configure({
+  address: '127.0.0.1', port: 19184, quiet: true,
+  onAuthenticate({ connection }) { connection.readOnly = viewer; return {} },
+  onChange({ document, documentName }) { savedDocuments.set(documentName, Y.encodeStateAsUpdate(document)) },
+  onLoadDocument({ document, documentName }) {
+    const update = savedDocuments.get(documentName)
+    if (update) Y.applyUpdate(document, update)
+  },
+})
+const staticServer = http.createServer((request, response) => {
+  const url = new URL(request.url, origin)
+  const name = url.pathname.startsWith('/scofendoc/assets/') ? url.pathname.slice('/scofendoc/assets/'.length) : 'index.html'
+  if (!/^[\w.-]+\.(?:html|css|js)$/.test(name)) { response.writeHead(404).end(); return }
+  const file = name === 'index.html' ? path.join(dist, name) : path.join(dist, 'assets', name)
+  if (!fs.existsSync(file)) { response.writeHead(404).end(); return }
+  response.setHeader('Content-Type', name.endsWith('.js') ? 'application/javascript' : name.endsWith('.css') ? 'text/css' : 'text/html')
+  response.end(fs.readFileSync(file))
+})
+async function main() {
+  await collaboration.listen()
+  await new Promise(resolve => staticServer.listen(15185, '127.0.0.1', resolve))
+  const browser = await puppeteer.launch({
+    executablePath: process.env.CHROME_PATH || 'C:/Program Files/Google/Chrome/Application/chrome.exe',
+    headless: true, args: ['--no-sandbox', '--no-proxy-server'], defaultViewport: { width: 1680, height: 1050 },
+  })
+  let page
+  const errors = []
+  try {
+    page = await browser.newPage()
+    page.on('pageerror', error => errors.push(error.message))
+    await page.evaluateOnNewDocument(() => {
+      localStorage.setItem('scofendoc.token', 'fixture-session')
+      localStorage.setItem('scofendoc.user', JSON.stringify({ id: 1, username: 'fixture', displayName: '验收用户', color: '#3370ff', admin: true }))
+      const NativeWebSocket = window.WebSocket
+      window.WebSocket = class extends NativeWebSocket {
+        constructor(url, protocols) { super(String(url).includes('/scofendoc/collab') ? 'ws://127.0.0.1:19184' : url, protocols) }
+      }
+    })
+    const png = await page.evaluate(() => {
+      const canvas = document.createElement('canvas'); canvas.width = 800; canvas.height = 240
+      const context = canvas.getContext('2d'); context.fillStyle = '#edf2ff'; context.fillRect(0, 0, 800, 240)
+      context.fillStyle = '#3370ff'; context.font = '28px sans-serif'; context.fillText('Product architecture', 40, 100)
+      return canvas.toDataURL('image/png').split(',')[1]
+    })
+    await page.setRequestInterception(true)
+    page.on('request', request => {
+      const url = new URL(request.url())
+      if (url.origin !== origin || !url.pathname.startsWith('/scofendoc/api/')) return request.continue()
+      const route = url.pathname.replace(/^\/scofendoc/, '')
+      const json = data => request.respond({ status: 200, contentType: 'application/json', body: JSON.stringify(data) })
+      if (route === '/api/auth/me') return json({ id: 1, username: 'fixture', displayName: '验收用户', color: '#3370ff', admin: true })
+      if (route === '/api/workspaces') return json([{ id: 1, name: '数字样机', type: 'PERSONAL', kind: 'DOC', role: viewer ? 'VIEWER' : 'OWNER', memberCount: 1 }])
+      if (route === '/api/workspaces/1/docs') return json([
+        { id: 1, workspaceId: 1, parentId: null, title: '项目资料', number: '1', collabKey: 'parent-fixture', sortOrder: 0, updatedAt: '2026-12-04T09:00:00' },
+        { id: 687, workspaceId: 1, parentId: 1, title: '数字样机设计文档', number: '1.1', collabKey: 'workspace-fixture', sortOrder: 0, attachmentCount: 1, updatedAt: '2026-12-04T09:00:00' },
+      ])
+      if (route.endsWith('/collab-token')) return json({ token: 'fixture-collab', canWrite: !viewer })
+      if (route.endsWith('/permissions')) return json({ canWrite: !viewer, canManage: !viewer })
+      if (route.endsWith('/favorite')) return json({ favorite: false })
+      if (route.endsWith('/template')) return json({ enabled: false })
+      if (route.endsWith('/sharing')) return json({ collaborators: [], links: [] })
+      if (route.endsWith('/visit')) return request.respond({ status: 204 })
+      if (route.includes('/images/')) return request.respond({ status: 200, contentType: 'image/png', body: Buffer.from(png, 'base64') })
+      if (route.endsWith('/attachments')) return json({ canUpload: !viewer, files: [] })
+      return json([])
+    })
+    const button = async (label, selector = '.document-menu-popup button') => {
+      const handle = await page.evaluateHandle((selector, label) => [...document.querySelectorAll(selector)].find(element => element.textContent.trim().includes(label)), selector, label)
+      assert.ok(handle.asElement(), 'Missing action: ' + label)
+      return handle.asElement()
+    }
+    const menu = () => page.click('.doc-menu-trigger')
+    const action = async label => { await menu(); await (await button(label)).click() }
+    await page.goto(origin + '/scofendoc/?space=1&doc=687', { waitUntil: 'domcontentloaded' })
+    await page.waitForSelector('.tiptap')
+    await page.evaluate(content => document.querySelector('.tiptap').editor.commands.setContent(content, true), content)
+    await page.waitForFunction(() => document.querySelector('.connection-state')?.textContent.includes('协同已连接'))
+    await page.waitForFunction(() => document.querySelector('.tiptap').getAttribute('contenteditable') === 'true')
+    assert.equal(await page.$eval('.workspace-topbar', element => Math.round(element.getBoundingClientRect().top)), 0)
+    assert.equal(await page.$eval('.collab', element => getComputedStyle(element).borderTopWidth), '0px')
+    assert.equal(await page.$eval('.main', element => getComputedStyle(element).backgroundColor), 'rgb(255, 255, 255)')
+    assert.ok(await page.$$eval('.nav-menu svg', icons => icons.length >= 5))
+    await page.evaluate(() => {
+      const title = document.querySelector('.title-input')
+      window.fixtureTitle = title.value
+      title.value = '数字样机设计文档与系统架构及产品结构历史版本访问技术方案'.repeat(3)
+      title.dispatchEvent(new Event('input', { bubbles: true }))
+    })
+    await page.waitForFunction(() => document.querySelector('.title-input').clientHeight > 80)
+    await page.evaluate(() => {
+      const title = document.querySelector('.title-input')
+      title.value = window.fixtureTitle
+      title.dispatchEvent(new Event('input', { bubbles: true }))
+    })
+    await page.screenshot({ path: path.join(output, 'desktop.png') })
+
+    // Keyboard submenus, width preference and native download entry.
+    await page.focus('.doc-menu-trigger'); await page.keyboard.press('ArrowDown'); await page.keyboard.press('ArrowRight')
+    await page.keyboard.press('ArrowDown'); await page.keyboard.press('ArrowDown'); await page.keyboard.press('Enter')
+    await page.waitForSelector('.document-workspace.page-wide')
+    assert.equal(await page.evaluate(() => localStorage.getItem('scofendoc.pageWidth.1')), 'wide')
+    await menu(); await (await button('页宽设置')).hover()
+    await (await button('标准', '.document-submenu button')).click()
+    await menu(); await (await button('下载为')).hover()
+    await page.waitForSelector('.document-submenu')
+    await page.screenshot({ path: path.join(output, 'download-menu.png') })
+    const cdp = await page.createCDPSession()
+    await cdp.send('Page.setDownloadBehavior', { behavior: 'allow', downloadPath: output })
+    await (await button('Word 文档', '.document-submenu button')).click()
+    await page.waitForFunction(() => document.querySelector('.word-export-status')?.textContent.includes('Word 已生成'), { timeout: 30000 })
+    for (let i = 0; i < 50 && !fs.readdirSync(output).some(file => file.endsWith('.docx')); i++) await new Promise(resolve => setTimeout(resolve, 100))
+    assert.ok(fs.readdirSync(output).some(file => file.endsWith('.docx')), 'Word download')
+    assert.equal(await page.$('.document-menu-popup'), null, 'Action closes menu')
+
+    await page.select('.document-mode select', 'true')
+    await page.waitForFunction(() => document.querySelector('.tiptap').getAttribute('contenteditable') === 'false')
+    assert.equal(await page.$eval('.collab .bar', element => getComputedStyle(element).display), 'none')
+    assert.equal(await page.$eval('.title-input', element => element.disabled), true)
+    await page.screenshot({ path: path.join(output, 'reading.png') })
+    await page.select('.document-mode select', 'false')
+    await page.waitForFunction(() => document.querySelector('.tiptap').getAttribute('contenteditable') === 'true')
+    await action('专注模式')
+    assert.equal(await page.$eval('.nav-rail', element => getComputedStyle(element).display), 'none')
+    await page.keyboard.press('Escape')
+    assert.notEqual(await page.$eval('.nav-rail', element => getComputedStyle(element).display), 'none')
+    await page.click('.share-primary'); await page.waitForSelector('.modal-mask'); await page.click('.modal-x')
+    await action('文档信息'); await page.waitForSelector('.document-info'); await page.click('.modal-x')
+    await page.evaluate(() => { document.querySelector('.main').scrollTop = 1400 })
+    await page.waitForFunction(() => Math.abs(document.querySelector('.bar').getBoundingClientRect().top - document.querySelector('.main').getBoundingClientRect().top) < 2)
+    await page.evaluate(() => { document.querySelector('.main').scrollTop = 0 })
+
+    // A narrower desktop can still open its outline without changing layout width.
+    await page.setViewport({ width: 1024, height: 800 })
+    await action('展开文档大纲')
+    await page.waitForSelector('.outline-col.outline-peek')
+    await page.screenshot({ path: path.join(output, 'narrow.png') })
+    await page.click('.outline-mask')
+    await page.setViewport({ width: 390, height: 844, isMobile: true, hasTouch: true })
+    await page.waitForFunction(() => document.querySelector('.tiptap')?.editor.state.doc.childCount > 3 && document.querySelector('.connection-state')?.textContent.includes('协同已连接'))
+    await page.screenshot({ path: path.join(output, 'mobile.png') })
+    assert.equal(await page.evaluate(() => document.documentElement.scrollWidth <= innerWidth), true, 'No mobile horizontal overflow')
+    await menu(); await (await button('下载为')).click(); await page.screenshot({ path: path.join(output, 'mobile-menu.png') })
+    await page.keyboard.press('Escape')
+    await page.click('.m-menu'); await page.waitForSelector('.nav-rail.drawer-open')
+    await page.waitForFunction(() => Math.abs(document.querySelector('.nav-rail').getBoundingClientRect().left) < 1)
+    await page.screenshot({ path: path.join(output, 'mobile-navigation.png') })
+    await page.mouse.click(380, 500)
+
+    // A viewer receives the new shell without gaining edit controls.
+    viewer = true
+    await page.setViewport({ width: 1440, height: 900, isMobile: false, hasTouch: false })
+    await page.reload({ waitUntil: 'domcontentloaded' })
+    await page.waitForSelector('.tiptap')
+    await page.waitForFunction(() => document.querySelector('.tiptap').getAttribute('contenteditable') === 'false')
+    assert.equal(await page.$eval('.document-mode select', element => element.disabled), true)
+    assert.equal(await page.$eval('.collab .bar', element => getComputedStyle(element).display), 'none')
+    await menu()
+    assert.equal(await page.$$eval('.document-menu-popup button', buttons => buttons.some(button => button.textContent.includes('新建子文档'))), false)
+    await page.screenshot({ path: path.join(output, 'viewer.png') })
+    await page.click('.nav-item[title="分享给我的文档"]')
+    await page.waitForSelector('.modal-mask'); await page.click('.modal-x')
+    await page.evaluate(() => [...document.querySelectorAll('.nav-item')].find(button => button.textContent.includes('主页')).click())
+    await page.waitForSelector('.home')
+    assert.equal(await page.$('.workspace-topbar'), null)
+    assert.deepEqual(errors, [])
+    console.log('PASS desktop/mobile layout, keyboard menus, width preference, reading/editing, focus, sticky toolbar, share, document info, outline, Word export and viewer permissions')
+    console.log(output)
+  } catch (error) {
+    if (page) {
+      await page.screenshot({ path: path.join(output, 'failure.png') })
+      console.log(await page.evaluate(() => ({ url: location.href, text: document.body.innerText.slice(-1500), blocks: document.querySelector('.tiptap')?.editor.state.doc.childCount })))
+    }
+    console.log({ errors })
+    throw error
+  } finally { await browser.close() }
+}
+main().catch(error => { console.error(error); console.log(output); process.exitCode = 1 })
+  .finally(async () => { await collaboration.destroy(); staticServer.close() })

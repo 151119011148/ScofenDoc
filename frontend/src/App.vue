@@ -17,6 +17,8 @@ import DocumentShareModal from './components/DocumentShareModal.vue'
 import DocumentAttachments from './components/DocumentAttachments.vue'
 import DocumentWorkflowModal from './components/DocumentWorkflowModal.vue'
 import ModalShell from './components/ModalShell.vue'
+import AppIcon from './components/AppIcon.vue'
+import DocumentMenu, { type DocumentAction, type PageWidth } from './components/DocumentMenu.vue'
 import { downloadDocument, exportMarkdown, importMarkdown, printDocument } from './documentFiles'
 import type { Editor } from '@tiptap/core'
 import {
@@ -79,7 +81,13 @@ const unreadNotices = computed(() => notices.value.filter(notice => !notice.read
 const pendingImport = ref<{ id: number; file: File; busy: boolean }>()
 const editorSyncedId = ref<number | null>(null)
 const workflowBusy = ref(false)
-const workflowDetails = ref<HTMLDetailsElement>()
+const libraryDetails = ref<HTMLDetailsElement>()
+const titleInput = ref<HTMLTextAreaElement>()
+const readingMode = ref(false)
+const focusMode = ref(false)
+const showDocInfo = ref(false)
+const pageWidth = ref<PageWidth>('standard')
+const collabStatus = ref({ connected: false, peers: 0, error: '' })
 const wordExport = ref<{ id: number; state: 'busy' | 'done' | 'error'; message: string }>()
 const wordDownload = shallowRef<{ id: number; title: string; blob: Blob }>()
 let noticesTimer: number | undefined
@@ -138,7 +146,7 @@ const emptySpaceHint = computed(() =>
 
 const SIDEBAR_MIN = 200
 const SIDEBAR_MAX = 560
-const SIDEBAR_DEFAULT = 264
+const SIDEBAR_DEFAULT = 280
 const SIDEBAR_KEY = 'scofendoc.sidebarWidth'
 
 const sidebarWidth = ref(Number(localStorage.getItem(SIDEBAR_KEY)) || SIDEBAR_DEFAULT)
@@ -352,6 +360,10 @@ async function onNavigate(payload: { spaceId: number; docId: number; anchor: str
  * （选完空间/文档、切导航、点遮罩都要关）。
  */
 const isMobile = ref(false)
+const compactLayout = ref(window.innerWidth <= 1180)
+function updateCompactLayout() { compactLayout.value = window.innerWidth <= 1180 }
+onMounted(() => window.addEventListener('resize', updateCompactLayout))
+onBeforeUnmount(() => window.removeEventListener('resize', updateCompactLayout))
 const navOpen = ref(false)
 /**
  * 手机上的大纲面板是否展开（桌面忽略）。
@@ -416,7 +428,7 @@ watch([navOpen, outlineOpen], ([n, o]) => {
 
 const OUTLINE_MIN = 170
 const OUTLINE_MAX = 420
-const OUTLINE_DEFAULT = 216
+const OUTLINE_DEFAULT = 240
 const OUTLINE_KEY = 'scofendoc.outlineWidth'
 
 const outlineWidth = ref(Number(localStorage.getItem(OUTLINE_KEY)) || OUTLINE_DEFAULT)
@@ -472,7 +484,6 @@ function resetOutlineWidth() {
  */
 const canWrite = computed(() => currentSpace.value?.role === 'OWNER' || currentSpace.value?.role === 'EDITOR')
 const canEditDoc = computed(() => collabReady.value && collabWrite.value)
-const canManageMembers = computed(() => currentSpace.value?.role === 'OWNER')
 const isTeam = computed(() => currentSpace.value?.type === 'TEAM')
 
 const collabReady = computed(
@@ -506,6 +517,9 @@ function resetState() {
   editorSyncedId.value = null
   wordExport.value = undefined
   wordDownload.value = undefined
+  readingMode.value = false
+  focusMode.value = false
+  showDocInfo.value = false
   searchOptions.value = {}
   ++searchGeneration
   ++activityGeneration
@@ -830,7 +844,6 @@ async function exportFile(format: 'markdown' | 'pdf' | 'word') {
   const editor = outlineEditor.value
   const exportSession = session.value
   if (!doc || !editor || editorSyncedId.value !== doc.id || workflowBusy.value) return
-  if (workflowDetails.value) workflowDetails.value.open = false
   workflowBusy.value = true
   if (format === 'word') {
     wordDownload.value = undefined
@@ -855,6 +868,72 @@ async function exportFile(format: 'markdown' | 'pdf' | 'word') {
   }
   finally { workflowBusy.value = false }
 }
+
+function modifiedAt(value: string) {
+  const date = new Date(value)
+  return Number.isNaN(date.getTime()) ? '暂无修改时间' : new Intl.DateTimeFormat('zh-CN', {
+    month: 'long', day: 'numeric', hour: '2-digit', minute: '2-digit', hour12: false,
+  }).format(date)
+}
+
+function openLibrary(action: 'import' | 'templates' | 'trash') {
+  if (libraryDetails.value) libraryDetails.value.open = false
+  if (action === 'trash') governance.value = 'trash'
+  else openWorkflow(action)
+}
+
+function documentAction(action: DocumentAction) {
+  const doc = currentDoc.value
+  if (!doc) return
+  switch (action) {
+    case 'focus': outlineOpen.value = false; focusMode.value = !focusMode.value; break
+    case 'outline':
+      if (compactLayout.value) outlineOpen.value = !outlineOpen.value
+      else outlineCollapsed.value = !outlineCollapsed.value
+      break
+    case 'find': findOpen.value = true; break
+    case 'favorite': void toggleFavorite(); break
+    case 'attachments': showAttachments.value = true; break
+    case 'child': void createDoc(doc.id); break
+    case 'copy': openWorkflow('copy', doc); break
+    case 'template': void toggleTemplate(); break
+    case 'word': case 'markdown': case 'pdf': void exportFile(action); break
+    case 'versions': governance.value = 'versions'; break
+    case 'share': openDocumentShare(doc); break
+    case 'members': showMembers.value = true; break
+    case 'info': showDocInfo.value = true; break
+  }
+}
+
+function setPageWidth(width: PageWidth) {
+  pageWidth.value = width
+  if (session.value) localStorage.setItem(`scofendoc.pageWidth.${session.value.user.id}`, width)
+}
+
+watch(() => session.value?.user.id, user => {
+  const width = user ? localStorage.getItem(`scofendoc.pageWidth.${user}`) : null
+  pageWidth.value = width === 'wide' || width === 'narrow' ? width : 'standard'
+}, { immediate: true })
+
+watch(titleInput, (input, _, onCleanup) => {
+  if (!input) return
+  const resize = () => { input.style.height = 'auto'; input.style.height = input.scrollHeight + 'px' }
+  const observer = new ResizeObserver(resize)
+  observer.observe(input.parentElement!)
+  resize()
+  onCleanup(() => observer.disconnect())
+})
+watch(titleDraft, () => nextTick(() => {
+  if (titleInput.value) { titleInput.value.style.height = 'auto'; titleInput.value.style.height = titleInput.value.scrollHeight + 'px' }
+}))
+
+const documentStats = computed(() => {
+  void outlineRefresh.value
+  const doc = outlineEditor.value?.state.doc
+  let images = 0, tables = 0
+  doc?.descendants(node => { if (node.type.name === 'image') images++; if (node.type.name === 'table') tables++ })
+  return { characters: doc?.textContent.replace(/\s/g, '').length ?? 0, images, tables }
+})
 
 /* ---------- 交互 ---------- */
 function selectSpace(id: number) {
@@ -1305,13 +1384,17 @@ function isTypingTarget(el: EventTarget | null): boolean {
 }
 
 function onGlobalKeydown(e: KeyboardEvent) {
+  if (e.key === 'Escape' && focusMode.value && !e.defaultPrevented) { focusMode.value = false; return }
   if (!(e.ctrlKey || e.metaKey) || e.altKey) return
   const key = e.key.toLowerCase()
 
   // Ctrl/Cmd+K 聚焦搜索框（业界惯例，用户会本能去按）
   if (key === 'k') {
     e.preventDefault()
-    navRailEl.value?.focusSearch()
+    focusMode.value = false
+    sidebarCollapsed.value = false
+    if (isMobile.value) navOpen.value = true
+    void nextTick(() => navRailEl.value?.focusSearch())
     return
   }
 
@@ -1458,6 +1541,8 @@ watch([currentDocId, view], () => {
   showComments.value = false
   focusThread.value = ''
   editorSyncedId.value = null
+  collabStatus.value = { connected: false, peers: 0, error: '' }
+  showDocInfo.value = false
 })
 
 watch([currentDocId, view, () => session.value?.user.id], ([id, mode, user], _, onCleanup) => {
@@ -1482,10 +1567,10 @@ boot()
   <!-- 未登录：只显示登录页 -->
   <LoginView v-if="!session" @success="onLoggedIn" />
 
-  <div v-else class="app">
+  <div v-else class="app" :class="{ 'focus-mode': focusMode }">
     <!-- 手机顶栏：只在 768px 以下出现，桌面端由 CSS 隐藏 -->
     <header class="m-topbar">
-      <button class="m-menu" title="打开菜单" @click="navOpen = true">☰</button>
+      <button class="m-menu" title="打开菜单" @click="focusMode = false; navOpen = true">☰</button>
       <span class="m-title">{{ mobileTitle }}</span>
       <!-- 手机上大纲不常驻，靠这个按钮唤出底部面板 -->
       <button
@@ -1537,17 +1622,22 @@ boot()
       >
         <template #tree>
           <div class="tree-head">
-            <span>文档</span>
-            <button v-if="canWrite && currentSpace" class="mini" @click="openWorkflow('import')">导入</button>
-            <button v-if="canWrite && currentSpace" class="mini" @click="openWorkflow('templates')">模板</button>
-            <button v-if="canWrite && currentSpace" class="mini" @click="governance = 'trash'">回收站</button>
+            <span>空间目录</span>
+            <details v-if="canWrite && currentSpace" ref="libraryDetails" class="library-menu">
+              <summary title="目录操作" aria-label="目录操作"><AppIcon name="more" :size="18" /></summary>
+              <div class="library-menu-popup">
+                <button type="button" @click="openLibrary('import')"><AppIcon name="import" :size="16" />导入 Markdown</button>
+                <button type="button" @click="openLibrary('templates')"><AppIcon name="template" :size="16" />使用空间模板</button>
+                <button type="button" @click="openLibrary('trash')"><AppIcon name="trash" :size="16" />回收站</button>
+              </div>
+            </details>
             <button
               v-if="canWrite && currentSpace"
               class="mini"
               title="新建根文档"
               @click="createDoc(null)"
             >
-              ＋
+              <AppIcon name="plus" :size="17" />
             </button>
           </div>
           <DocTree
@@ -1587,24 +1677,61 @@ boot()
         @dblclick="resetSidebarWidth"
       />
 
+      <section class="document-workspace" :class="['page-' + pageWidth, { 'is-reading': readingMode || (view === 'doc' && !canEditDoc) }]">
+        <header v-if="currentDoc && view === 'doc' && !loading" class="workspace-topbar">
+          <div class="workspace-location">
+            <nav class="crumb" aria-label="文档路径">
+              <button class="crumb-link" @click="breadcrumb.length ? selectDoc(breadcrumb[0]) : null">{{ currentSpace?.name || '共享文档' }}</button>
+              <template v-for="node in breadcrumb" :key="node.id">
+                <AppIcon class="crumb-chevron" name="chevron" :size="13" />
+                <button class="crumb-link" :class="{ last: node.id === currentDoc.id }" :disabled="node.id === currentDoc.id" @click="selectDoc(node)">{{ node.title }}</button>
+              </template>
+            </nav>
+            <span class="workspace-modified">最近修改：{{ modifiedAt(currentDoc.updatedAt) }}</span>
+          </div>
+          <div class="workspace-actions">
+            <button v-if="focusMode" type="button" class="topbar-button exit-focus" @click="focusMode = false"><AppIcon name="focus" :size="17" /><span>退出专注</span></button>
+            <button v-if="docPermissions" type="button" class="topbar-button share-primary" @click="openDocumentShare(currentDoc)"><AppIcon name="share" :size="17" /><span>分享</span></button>
+            <label class="document-mode" :class="{ disabled: !canEditDoc }">
+              <AppIcon :name="!canEditDoc || readingMode ? 'eye' : 'edit'" :size="18" />
+              <select v-model="readingMode" aria-label="文档模式" :disabled="!canEditDoc">
+                <option v-if="canEditDoc" :value="false">编辑</option>
+                <option :value="true">阅读</option>
+                <option v-if="!canEditDoc" :value="false">仅查看</option>
+              </select>
+              <AppIcon name="down" :size="13" />
+            </label>
+            <button v-if="collabReady" type="button" class="icon-button doc-comment-trigger" title="文档评论" aria-label="文档评论" :aria-expanded="showComments" @click="showComments = !showComments"><AppIcon name="comment" /></button>
+            <button type="button" class="icon-button doc-notice-trigger" title="文档消息" aria-label="文档消息" @click="notificationOpen = true; refreshNotices()"><AppIcon name="bell" /><span v-if="unreadNotices" class="notification-dot" /></button>
+            <DocumentMenu v-if="docPermissions" :key="currentDoc.id" :favorite="favorite" :template="isTemplate" :can-manage="docPermissions.canManage"
+              :can-edit="canEditDoc" :can-create="canWrite" :is-team="isTeam" :busy="workflowBusy" :export-ready="editorSyncedId === currentDoc.id"
+              :attachment-count="currentDoc.attachmentCount || 0" :page-width="pageWidth" :focused="focusMode" :outline-collapsed="compactLayout ? !outlineOpen : outlineCollapsed"
+              @action="documentAction" @width="setPageWidth" />
+            <span class="topbar-divider" />
+            <button type="button" class="icon-button doc-find-trigger" title="查找和替换 (Ctrl F)" aria-label="查找和替换" :disabled="!outlineEditor" @click="findOpen = true"><AppIcon name="search" /></button>
+            <button v-if="canWrite" type="button" class="icon-button doc-new-trigger" title="新建子文档" aria-label="新建子文档" @click="createDoc(currentDoc.id)"><AppIcon name="plus" /></button>
+            <span class="doc-user-avatar" :style="{ background: session.user.color }" :title="session.user.displayName">{{ session.user.displayName.slice(0, 1) }}</span>
+          </div>
+        </header>
+        <div class="workspace-panes">
       <!-- 手机大纲面板的遮罩：点空白处收起 -->
       <div v-if="outlineOpen" class="outline-mask" @click="outlineOpen = false" />
 
       <!-- 中间：当前文档的文章大纲（桌面常驻；手机是顶栏「目录」唤出的底部面板） -->
       <aside
         v-if="hasOutline"
-        :class="['outline-col', { mini: outlineCollapsed, resizing: outlineResizing, 'm-open': outlineOpen }]"
+        :class="['outline-col', { mini: outlineCollapsed, resizing: outlineResizing, 'm-open': outlineOpen, 'outline-peek': outlineOpen }]"
         :style="isMobile ? undefined : outlineStyle"
       >
         <div class="outline-col-head">
-          <span v-if="!outlineCollapsed || isMobile" class="outline-col-title">文章大纲</span>
+          <span v-if="!outlineCollapsed || isMobile" class="outline-col-title">文档大纲</span>
           <button
             v-if="!isMobile"
             class="outline-toggle"
             :title="outlineCollapsed ? '展开大纲' : '收起大纲'"
-            @click="outlineCollapsed = !outlineCollapsed"
+            @click="outlineOpen ? outlineOpen = false : outlineCollapsed = !outlineCollapsed"
           >
-            {{ outlineCollapsed ? '»' : '«' }}
+            <AppIcon :name="outlineCollapsed ? 'expand' : 'sidebar'" :size="18" />
           </button>
           <button v-else class="outline-toggle" title="收起大纲" @click="outlineOpen = false">✕</button>
         </div>
@@ -1626,7 +1753,7 @@ boot()
         @dblclick="resetOutlineWidth"
       />
 
-      <main ref="mainScroller" class="main">
+      <main ref="mainScroller" class="main" :class="{ 'document-main': view === 'doc' && currentDoc }">
         <!-- 主页 -->
         <HomeView
           v-if="view === 'home'"
@@ -1660,65 +1787,27 @@ boot()
 
           <template v-else-if="currentDoc">
             <div class="doc-head">
-              <div class="crumb">
-                <button class="crumb-link" :class="{ last: !breadcrumb.length }" @click="breadcrumb.length ? selectDoc(breadcrumb[0]) : null">
-                  {{ currentSpace?.name }}
-                </button>
-                <template v-for="node in breadcrumb" :key="node.id">
-                  <span class="sep">/</span>
-                  <button
-                    class="crumb-link"
-                    :class="{ last: node.id === currentDoc.id }"
-                    :disabled="node.id === currentDoc.id"
-                    @click="selectDoc(node)"
-                  >
-                    <span v-if="node.number" class="doc-no crumb-no">{{ node.number }}</span>{{ node.title }}
-                  </button>
-                </template>
-                <span v-if="!canEditDoc" class="crumb-ro">仅查看</span>
-              </div>
               <div class="title-line">
                 <span v-if="currentDoc.number" class="doc-no doc-no-lg">{{ currentDoc.number }}</span>
-                <input
+                <textarea
+                  ref="titleInput"
                   v-model="titleDraft"
                   class="title-input"
+                  rows="1"
+                  aria-label="文档标题"
                   placeholder="无标题文档"
-                  :disabled="!canEditDoc"
+                  :disabled="!canEditDoc || readingMode"
                   @blur="saveTitle"
-                  @keyup.enter="($event.target as HTMLInputElement).blur()"
+                  @keydown="if ($event.key === 'Enter' && !$event.isComposing) { $event.preventDefault(); ($event.target as HTMLTextAreaElement).blur() }"
                 />
               </div>
-              <div class="doc-actions">
-                <button
-                  v-if="isTeam"
-                  class="ghost-btn"
-                  :title="canManageMembers ? '管理成员' : '查看成员'"
-                  @click="showMembers = true"
-                >
-                  👥 成员 {{ currentSpace?.memberCount ?? 0 }}
-                </button>
-                <button v-if="canWrite" @click="createDoc(currentDoc.id)">＋ 子文档</button>
-                <button v-if="docPermissions" @click="openDocumentShare(currentDoc)">分享</button>
-                <button v-if="docPermissions" @click="showAttachments = true">
-                  附件<span v-if="currentDoc.attachmentCount"> {{ currentDoc.attachmentCount }}</span>
-                </button>
-                <button v-if="docPermissions" :aria-pressed="favorite" :disabled="workflowBusy" @click="toggleFavorite">
-                  {{ favorite ? '★ 已收藏' : '☆ 收藏' }}
-                </button>
-                <button v-if="collabReady" :aria-expanded="showComments" @click="showComments = !showComments">评论</button>
-                <button v-if="canEditDoc" @click="governance = 'versions'">版本历史</button>
-                <details v-if="docPermissions" ref="workflowDetails" class="doc-workflows">
-                  <summary>更多操作</summary>
-                  <div class="workflow-menu">
-                    <button type="button" @click="openWorkflow('copy', currentDoc)">创建副本</button>
-                    <button v-if="docPermissions.canManage" type="button" :disabled="workflowBusy" @click="toggleTemplate">
-                      {{ isTemplate ? '移出空间模板' : '加入空间模板' }}
-                    </button>
-                    <button type="button" :disabled="editorSyncedId !== currentDoc.id || workflowBusy" @click="exportFile('markdown')">导出 Markdown</button>
-                    <button type="button" :disabled="editorSyncedId !== currentDoc.id || workflowBusy" @click="exportFile('word')">{{ wordExport?.state === 'busy' ? '正在导出 Word…' : '导出 Word' }}</button>
-                    <button type="button" :disabled="editorSyncedId !== currentDoc.id || workflowBusy" @click="exportFile('pdf')">打印 / 保存 PDF</button>
-                  </div>
-                </details>
+              <div class="document-meta">
+                <span class="meta-avatar" :style="{ background: session.user.color }">{{ session.user.displayName.slice(0, 1) }}</span>
+                <span>{{ session.user.displayName }}</span>
+                <span class="meta-divider" />
+                <span class="connection-state"><i :class="{ connected: collabStatus.connected }" />{{ collabStatus.error || (collabStatus.connected ? '协同已连接' : '连接协同中…') }}</span>
+                <span v-if="collabStatus.connected && collabStatus.peers > 0" class="meta-peers">{{ collabStatus.peers + 1 }} 人在线</span>
+                <span v-if="!canEditDoc || readingMode" class="meta-reading">阅读模式</span>
               </div>
               <p v-if="wordExport?.id === currentDoc.id" class="word-export-status" :class="{ 'is-error': wordExport.state === 'error' }" role="status" aria-live="polite">
                 {{ wordExport.message }}
@@ -1745,7 +1834,7 @@ boot()
               :collab-token="collabToken"
               :user-name="session.user.displayName"
               :user-color="session.user.color"
-              :editable="canEditDoc"
+              :editable="canEditDoc && !readingMode"
               :space-id="currentSpaceId ?? 0"
               :comments-open="showComments"
               :focus-thread="focusThread"
@@ -1756,6 +1845,7 @@ boot()
               @attachments-uploaded="onAttachmentsUploaded"
               @synced="onEditorSynced"
               @close-comments="showComments = false"
+              @connection-state="collabStatus = $event"
             />
           </template>
 
@@ -1771,9 +1861,22 @@ boot()
           </div>
         </template>
       </main>
+        </div>
+      </section>
     </div>
 
     <!-- 弹窗 -->
+    <ModalShell v-if="showDocInfo && currentDoc" title="文档信息" @close="showDocInfo = false">
+      <dl class="document-info">
+        <div><dt>文档名称</dt><dd>{{ currentDoc.title }}</dd></div>
+        <div><dt>所在空间</dt><dd>{{ currentSpace?.name || '共享文档' }}</dd></div>
+        <div><dt>最近修改</dt><dd>{{ modifiedAt(currentDoc.updatedAt) }}</dd></div>
+        <div><dt>正文字符</dt><dd>{{ documentStats.characters.toLocaleString() }}</dd></div>
+        <div><dt>表格 / 图片</dt><dd>{{ documentStats.tables }} / {{ documentStats.images }}</dd></div>
+        <div><dt>附件</dt><dd>{{ currentDoc.attachmentCount || 0 }}</dd></div>
+        <div><dt>当前权限</dt><dd>{{ docPermissions?.canManage ? '可管理' : canEditDoc ? '可编辑' : '仅查看' }}</dd></div>
+      </dl>
+    </ModalShell>
     <DocumentWorkflowModal v-if="workflow" :key="workflow" :mode="workflow" :source="workflowSource"
       :spaces="workspaces" :workspace-id="currentSpaceId" @close="workflow = undefined" @created="onWorkflowCreated" />
     <ModalShell v-if="notificationOpen" title="文档消息" @close="notificationOpen = false">

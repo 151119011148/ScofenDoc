@@ -1,4 +1,5 @@
 <script setup lang="ts">
+import AppIcon from './AppIcon.vue'
 import { computed, nextTick, onBeforeUnmount, onMounted, ref, watch } from 'vue'
 import type { Doc } from '../api'
 import DocumentAttachments from './DocumentAttachments.vue'
@@ -625,7 +626,7 @@ onBeforeUnmount(() => {
         />
         <span v-else class="twist placeholder" aria-hidden="true" />
 
-        <span class="doc-icon">📄</span>
+        <AppIcon class="doc-icon" name="document" :size="16" />
 
         <!-- 章节号由后端按层级派生：拖动改层级/顺序后重新拉列表就会自动重算 -->
         <span v-if="row.doc.number" class="doc-no tree-no" :title="row.doc.number">{{ row.doc.number }}</span>

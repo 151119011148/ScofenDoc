@@ -25,6 +25,7 @@ import * as Y from 'yjs'
 import { HocuspocusProvider } from '@hocuspocus/provider'
 import { COLLAB_URL } from '../config'
 import { api } from '../api'
+import AppIcon from './AppIcon.vue'
 import { documentExtensions } from '../documentExtensions'
 import { documentMediaKey, isLegacyImage, privateImage } from '../documentMedia'
 
@@ -119,10 +120,14 @@ const emit = defineEmits<{
   (e: 'attachments-uploaded', docId: number, count: number): void
   (e: 'synced', docId: number, editor: Editor): void
   (e: 'close-comments'): void
+  (e: 'connection-state', state: { connected: boolean; peers: number; error: string }): void
 }>()
 const connected = ref(false)
 const peers = ref(0)
 const authError = ref('')
+watch([connected, peers, authError], () => emit('connection-state', {
+  connected: connected.value, peers: peers.value, error: authError.value,
+}))
 
 /* ---------------- 斜杠菜单数据 ---------------- */
 
@@ -1694,13 +1699,13 @@ function onContentClick(e: MouseEvent) {
           title="上传附件（≤500MB）：选文件后插入可下载的卡片；也可以直接把文件拖进正文"
           @mousedown.prevent
           @click="pickAttachmentAtCursor"
-        >📎</button>
+        ><AppIcon name="attachment" :size="17" /></button>
 
         <span class="slash-tip">输入 / 插入区块</span>
       </template>
 
       <!-- 只读态：不显示格式按钮，明确告诉用户为什么改不了 -->
-      <span v-else class="readonly-badge">👁 仅查看 · 你没有编辑权限</span>
+      <span v-else class="readonly-badge"><AppIcon name="eye" :size="16" /> 阅读模式</span>
     </div>
 
     <div class="content-host">

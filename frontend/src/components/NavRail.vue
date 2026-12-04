@@ -1,6 +1,7 @@
 <script setup lang="ts">
-import { computed, ref } from 'vue'
+import { computed, onBeforeUnmount, onMounted, ref } from 'vue'
 import type { User, Workspace } from '../api'
+import AppIcon from './AppIcon.vue'
 
 /**
  * 最左侧导航栏（对齐飞书文档的左侧栏）。
@@ -43,6 +44,14 @@ const emit = defineEmits<{
 }>()
 
 const searchEl = ref<HTMLInputElement>()
+const rail = ref<HTMLElement>()
+function closePopovers(event: PointerEvent) {
+  rail.value?.querySelectorAll('details[open]').forEach(details => {
+    if (!details.contains(event.target as Node)) details.removeAttribute('open')
+  })
+}
+onMounted(() => document.addEventListener('pointerdown', closePopovers))
+onBeforeUnmount(() => document.removeEventListener('pointerdown', closePopovers))
 
 /** 供 App 在按下 Ctrl+K 时把焦点丢进搜索框 */
 defineExpose({ focusSearch: () => searchEl.value?.focus() })
@@ -51,9 +60,9 @@ const docSpaces = computed(() => props.spaces.filter((w) => w.kind === 'DOC'))
 const kbSpaces = computed(() => props.spaces.filter((w) => w.kind === 'KB'))
 
 const NAV_ITEMS = computed(() => [
-  { key: 'home' as const, label: '主页', icon: '🏠', count: 0, kind: null as null | 'DOC' | 'KB' },
-  { key: 'docs' as const, label: '文档库', icon: '📚', count: docSpaces.value.length, kind: 'DOC' as const },
-  { key: 'kb' as const, label: '知识库', icon: '🧠', count: kbSpaces.value.length, kind: 'KB' as const },
+  { key: 'home' as const, label: '主页', icon: 'home', count: 0, kind: null as null | 'DOC' | 'KB' },
+  { key: 'docs' as const, label: '文档库', icon: 'library', count: docSpaces.value.length, kind: 'DOC' as const },
+  { key: 'kb' as const, label: '知识库', icon: 'knowledge', count: kbSpaces.value.length, kind: 'KB' as const },
 ])
 
 /**
@@ -66,21 +75,21 @@ const shownSpaces = computed(() => (shownKind.value === 'KB' ? kbSpaces.value : 
 </script>
 
 <template>
-  <aside class="nav-rail" :class="{ collapsed: props.collapsed }">
+  <aside ref="rail" class="nav-rail" :class="{ collapsed: props.collapsed }">
     <div class="nav-brand">
-      <span class="nav-logo">📄</span>
-      <span class="nav-brand-name">scofenDoc</span>
+      <span class="nav-logo"><AppIcon name="document" :size="26" /></span>
+      <span class="nav-brand-name">ScofenDoc <small>云文档</small></span>
       <button
         class="nav-collapse"
         :title="props.drawer ? '关闭菜单' : props.collapsed ? '展开侧边栏' : '收起侧边栏'"
         @click="emit('toggle-collapse')"
       >
-        {{ props.drawer ? '✕' : props.collapsed ? '»' : '«' }}
+        <AppIcon :name="props.drawer ? 'close' : props.collapsed ? 'expand' : 'sidebar'" :size="18" />
       </button>
     </div>
 
     <div v-show="!props.collapsed" class="nav-search">
-      <span class="nav-search-icon">🔍</span>
+      <AppIcon class="nav-search-icon" name="search" :size="17" />
       <input
         ref="searchEl"
         :value="props.search"
@@ -101,7 +110,7 @@ const shownSpaces = computed(() => (shownKind.value === 'KB' ? kbSpaces.value : 
         :title="props.collapsed ? item.label : undefined"
         @click="emit('navigate', item.key)"
       >
-        <span class="nav-item-icon">{{ item.icon }}</span>
+        <AppIcon class="nav-item-icon" :name="item.icon" :size="19" />
         <span class="nav-item-label">{{ item.label }}</span>
         <span v-if="item.count" class="nav-count">{{ item.count }}</span>
         <!-- 按钮里不能再放按钮（HTML 不合法），这里用 span 承担点击 -->
@@ -116,11 +125,11 @@ const shownSpaces = computed(() => (shownKind.value === 'KB' ? kbSpaces.value : 
         </span>
       </button>
       <button class="nav-item" title="分享给我的文档" @click="emit('shared')">
-        <span class="nav-item-icon">↗</span>
+        <AppIcon class="nav-item-icon" name="shared" :size="19" />
         <span class="nav-item-label">分享给我</span>
       </button>
       <button class="nav-item" type="button" title="消息" @click="emit('notifications')">
-        <span class="nav-item-icon">🔔</span>
+        <AppIcon class="nav-item-icon" name="bell" :size="19" />
         <span class="nav-item-label">消息</span>
         <span v-if="unreadNotices" class="nav-count">{{ unreadNotices }}</span>
       </button>
@@ -141,7 +150,7 @@ const shownSpaces = computed(() => (shownKind.value === 'KB' ? kbSpaces.value : 
           :class="{ active: w.id === props.currentSpaceId }"
           @click="emit('select-space', w)"
         >
-          <span class="space-icon">{{ w.type === 'PERSONAL' ? '👤' : '👥' }}</span>
+          <span class="space-icon"><AppIcon :name="w.type === 'PERSONAL' ? 'library' : 'users'" :size="17" /></span>
           <span class="space-name">{{ w.name }}</span>
 
           <!-- 共享空间：直接露出人数，点进去管成员 -->
@@ -172,11 +181,14 @@ const shownSpaces = computed(() => (shownKind.value === 'KB' ? kbSpaces.value : 
           {{ props.user.displayName }}
           <em v-if="props.user.admin">管理员</em>
         </span>
-      </div>
-      <div class="nav-user-actions">
-        <button v-if="props.user.admin" @click="emit('admin-users')">账号</button>
-        <button @click="emit('change-password')">改密</button>
-        <button @click="emit('logout')">退出</button>
+        <details class="nav-account">
+          <summary title="账号设置" aria-label="账号设置"><AppIcon name="more" :size="19" /></summary>
+          <div class="nav-account-menu">
+            <button v-if="props.user.admin" type="button" @click="emit('admin-users')">账号管理</button>
+            <button type="button" @click="emit('change-password')">修改密码</button>
+            <button type="button" @click="emit('logout')">退出登录</button>
+          </div>
+        </details>
       </div>
     </div>
   </aside>
