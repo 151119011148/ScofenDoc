@@ -6,7 +6,6 @@ import {
   Packer, Paragraph, ShadingType, Table, TableCell, TableLayoutType, TableRow, TextRun, WidthType,
   type IParagraphOptions, type IRunOptions, type NumberingDefinition, type ParagraphChild,
 } from 'docx'
-import { downloadDocument } from './documentFiles'
 import { wordDiagram, wordDiagramSvg, wordImage, type WordImage } from './wordImages'
 
 type Block = Paragraph | Table
@@ -41,23 +40,52 @@ function link(value: unknown): string | undefined {
 }
 
 /** Export an immutable snapshot, including content under collapsed headings. */
-export async function exportWord(editor: Editor, docId: number, title: string) {
+export async function exportWord(editor: Editor, docId: number, title: string, progress: (message: string) => void = () => {}) {
   if (editor.isDestroyed) throw new Error('文档已关闭，请重新打开后导出')
   const snapshot = editor.state.doc
   const diagrams = new Map<ProseMirrorNode, string>()
   const prefixes = new Map<ProseMirrorNode, string>()
+  const loadedImages = new Map<string, HTMLImageElement>()
+  const sources = new Set<string>()
+  const warnings = new Set<string>()
   snapshot.descendants((node, pos) => {
+    if (node.type.name === 'image') sources.add(String(node.attrs.src || ''))
+    if (!['heading', 'image', 'mermaid', 'plantuml', 'codeBlock'].includes(node.type.name)) return
     const element = editor.view.nodeDOM(pos)
     if (!(element instanceof HTMLElement)) return
+    if (node.type.name === 'image') {
+      const image = element.querySelector('img')
+      if (image?.complete && image.naturalWidth) loadedImages.set(String(node.attrs.src || ''), image)
+    }
     if (node.type.name === 'heading') prefixes.set(node, element.getAttribute('data-number') || '')
     if (['mermaid', 'plantuml', 'codeBlock'].includes(node.type.name)) {
       const svg = element.querySelector<SVGSVGElement>('svg')
-      if (svg) diagrams.set(node, wordDiagramSvg(svg))
+      if (svg) {
+        try { diagrams.set(node, wordDiagramSvg(svg)) }
+        catch { warnings.add('部分图表已保留为源码') }
+      }
     }
   })
   const numbering: NumberingDefinition[] = []
-  const images = new Map<string, Promise<WordImage>>()
-  const warnings = new Set<string>()
+  // Limit decoding concurrency, and settle failures immediately to avoid unhandled rejections.
+  const images = new Map<string, Promise<WordImage | null>>()
+  const tasks = [...sources, ...new Set(diagrams.values())]
+  const svgSources = new Set(diagrams.values())
+  let nextImage = 0
+  let completedImages = 0
+  progress(tasks.length ? `正在处理图片 0/${tasks.length}…` : '正在整理文档…')
+  await new Promise(resolve => window.setTimeout(resolve, 0))
+  await Promise.all(Array.from({ length: Math.min(3, tasks.length) }, async () => {
+    while (nextImage < tasks.length) {
+      const source = tasks[nextImage++]
+      const promise = (svgSources.has(source) ? wordDiagram(source) : wordImage(source, docId, loadedImages.get(source)))
+        .catch(() => null)
+      images.set(source, promise)
+      await promise
+      progress(`正在处理图片 ${++completedImages}/${tasks.length}…`)
+    }
+  }))
+  progress('正在整理文档…')
 
   function runs(node: ProseMirrorNode, bold?: boolean, size?: number): ParagraphChild[] {
     const children: ParagraphChild[] = []
@@ -107,13 +135,9 @@ export async function exportWord(editor: Editor, docId: number, title: string) {
   async function image(node: ProseMirrorNode, ctx: Context): Promise<Paragraph> {
     const svg = diagrams.get(node)
     const key = svg || String(node.attrs.src || '')
-    let promise = images.get(key)
-    if (!promise) {
-      promise = svg ? wordDiagram(svg) : wordImage(key, docId)
-      images.set(key, promise)
-    }
     try {
-      const media = await promise
+      const media = await images.get(key)
+      if (!media) throw new Error('图片无法读取')
       const requestedWidth = svg ? media.width : Number(node.attrs.displayWidth) || media.width
       const scale = Math.min(ctx.width / 15 / media.width, requestedWidth / media.width, 850 / media.height, 1)
       return new Paragraph({
@@ -271,6 +295,7 @@ export async function exportWord(editor: Editor, docId: number, title: string) {
     sections: [{ properties: { page: { size: { width: 11906, height: 16838 },
       margin: { top: 1134, bottom: 1134, left: 1134, right: 1134 } } }, children }],
   })
-  downloadDocument(await Packer.toBlob(document), title, 'docx')
-  return Array.from(warnings).join('，')
+  progress('正在生成 Word 文件…')
+  await new Promise(resolve => window.setTimeout(resolve, 0))
+  return { blob: await Packer.toBlob(document), warning: Array.from(warnings).join('，') }
 }

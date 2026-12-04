@@ -17,7 +17,7 @@ import DocumentShareModal from './components/DocumentShareModal.vue'
 import DocumentAttachments from './components/DocumentAttachments.vue'
 import DocumentWorkflowModal from './components/DocumentWorkflowModal.vue'
 import ModalShell from './components/ModalShell.vue'
-import { exportMarkdown, importMarkdown, printDocument } from './documentFiles'
+import { downloadDocument, exportMarkdown, importMarkdown, printDocument } from './documentFiles'
 import type { Editor } from '@tiptap/core'
 import {
   api,
@@ -79,6 +79,9 @@ const unreadNotices = computed(() => notices.value.filter(notice => !notice.read
 const pendingImport = ref<{ id: number; file: File; busy: boolean }>()
 const editorSyncedId = ref<number | null>(null)
 const workflowBusy = ref(false)
+const workflowDetails = ref<HTMLDetailsElement>()
+const wordExport = ref<{ id: number; state: 'busy' | 'done' | 'error'; message: string }>()
+const wordDownload = shallowRef<{ id: number; title: string; blob: Blob }>()
 let noticesTimer: number | undefined
 let searchGeneration = 0
 let activityGeneration = 0
@@ -501,6 +504,8 @@ function resetState() {
   workflow.value = undefined
   pendingImport.value = undefined
   editorSyncedId.value = null
+  wordExport.value = undefined
+  wordDownload.value = undefined
   searchOptions.value = {}
   ++searchGeneration
   ++activityGeneration
@@ -823,16 +828,31 @@ async function onEditorSynced(id: number, editor: Editor) {
 async function exportFile(format: 'markdown' | 'pdf' | 'word') {
   const doc = currentDoc.value
   const editor = outlineEditor.value
+  const exportSession = session.value
   if (!doc || !editor || editorSyncedId.value !== doc.id || workflowBusy.value) return
+  if (workflowDetails.value) workflowDetails.value.open = false
   workflowBusy.value = true
+  if (format === 'word') {
+    wordDownload.value = undefined
+    wordExport.value = { id: doc.id, state: 'busy', message: '正在准备 Word 导出…' }
+  }
   try {
     if (format === 'word') {
       const { exportWord } = await import('./documentWord')
-      const warning = await exportWord(editor, doc.id, doc.title)
-      flash(warning ? 'Word 已导出，' + warning : 'Word 已导出')
+      const { blob, warning } = await exportWord(editor, doc.id, doc.title, message => {
+        if (session.value === exportSession) wordExport.value = { id: doc.id, state: 'busy', message }
+      })
+      if (session.value !== exportSession) return
+      wordDownload.value = { id: doc.id, title: doc.title, blob }
+      downloadDocument(blob, doc.title, 'docx')
+      wordExport.value = { id: doc.id, state: 'done', message: 'Word 已生成，请查看浏览器下载。' + warning }
     } else if (format === 'markdown') await exportMarkdown(editor, doc.id, doc.title)
     else await printDocument(editor, doc.id, doc.title)
-  } catch (e) { showError(e) }
+  } catch (e) {
+    if (format === 'word') {
+      if (session.value === exportSession) wordExport.value = { id: doc.id, state: 'error', message: 'Word 导出失败：' + (e instanceof Error ? e.message : String(e)) }
+    } else showError(e)
+  }
   finally { workflowBusy.value = false }
 }
 
@@ -1687,7 +1707,7 @@ boot()
                 </button>
                 <button v-if="collabReady" :aria-expanded="showComments" @click="showComments = !showComments">评论</button>
                 <button v-if="canEditDoc" @click="governance = 'versions'">版本历史</button>
-                <details v-if="docPermissions" class="doc-workflows">
+                <details v-if="docPermissions" ref="workflowDetails" class="doc-workflows">
                   <summary>更多操作</summary>
                   <div class="workflow-menu">
                     <button type="button" @click="openWorkflow('copy', currentDoc)">创建副本</button>
@@ -1695,11 +1715,16 @@ boot()
                       {{ isTemplate ? '移出空间模板' : '加入空间模板' }}
                     </button>
                     <button type="button" :disabled="editorSyncedId !== currentDoc.id || workflowBusy" @click="exportFile('markdown')">导出 Markdown</button>
-                    <button type="button" :disabled="editorSyncedId !== currentDoc.id || workflowBusy" @click="exportFile('word')">导出 Word</button>
+                    <button type="button" :disabled="editorSyncedId !== currentDoc.id || workflowBusy" @click="exportFile('word')">{{ wordExport?.state === 'busy' ? '正在导出 Word…' : '导出 Word' }}</button>
                     <button type="button" :disabled="editorSyncedId !== currentDoc.id || workflowBusy" @click="exportFile('pdf')">打印 / 保存 PDF</button>
                   </div>
                 </details>
               </div>
+              <p v-if="wordExport?.id === currentDoc.id" class="word-export-status" :class="{ 'is-error': wordExport.state === 'error' }" role="status" aria-live="polite">
+                {{ wordExport.message }}
+                <button v-if="wordExport.state === 'done' && wordDownload?.id === currentDoc.id" type="button"
+                  @click="downloadDocument(wordDownload.blob, wordDownload.title, 'docx')">重新下载</button>
+              </p>
               <p v-if="pendingImport?.id === currentDoc.id" class="import-progress">
                 {{ pendingImport.busy ? '正在导入 Markdown…' : 'Markdown 等待导入' }}
                 <button v-if="!pendingImport.busy && canEditDoc && outlineEditor" type="button" @click="onEditorSynced(currentDoc.id, outlineEditor)">导入</button>

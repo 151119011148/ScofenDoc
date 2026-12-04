@@ -505,6 +505,9 @@ body {
 .doc-workflows[open] > summary { color: var(--brand); border-color: var(--brand); }
 
 .doc-workflows { position: relative; }
+.word-export-status { margin: 8px 0 0; color: var(--text-2); font-size: 12px; }
+.word-export-status.is-error { color: var(--danger); }
+.word-export-status button { margin-left: 8px; padding: 0; border: 0; background: none; color: var(--brand); font: inherit; cursor: pointer; }
 .doc-workflows > summary {
   display: inline-flex;
   align-items: center;
