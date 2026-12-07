@@ -181,6 +181,8 @@ async function readBinary(path: string, signal?: AbortSignal): Promise<Response>
 }
 
 export const api = {
+  saveWhiteboard: (docId: number, boardId: string, data: { room: string; title: string; xml: string; preview: string; revision: number }) =>
+    request<{ revision: number }>(`/docs/${docId}/whiteboards/${boardId}`, { method: 'PUT', body: JSON.stringify(data) }),
   /* 账号 */
   authConfig: () => request<AuthConfig>('/auth/config'),
 

@@ -4,6 +4,7 @@ import { randomUUID } from 'node:crypto'
 import * as Y from 'yjs'
 import { forgetDocument, plainText, updateFromDoc } from './search-index.js'
 import { assetsOf, copyDocument } from './document-content.js'
+import { updateWhiteboard } from './whiteboards.js'
 
 const AUTO_INTERVAL_MS = 15 * 60 * 1000
 const AUTO_LIMIT = 50
@@ -108,9 +109,22 @@ export function createCollabFiles(dataDir, server) {
     }
   }
 
-  function handle(url, { docId, room, newRoom, rooms, version, name, actor, type, value, assetMap }) {
+  function handle(url, payload) {
+    const { docId, room, newRoom, rooms, version, name, actor, type, value, assetMap } = payload
     const ok = result => ({ status: 200, result })
     switch (url) {
+      case '/internal/whiteboard-save': {
+        if (isBlocked(room)) return { status: 409, result: { error: '文档正在恢复或切换版本，请重新打开' } }
+        return withDocument(state(room), target => {
+          const outcome = updateWhiteboard(target, payload)
+          if (outcome.status !== 200) return outcome
+          // Persist first, then broadcast; a failed disk write never acknowledges an unsaved board.
+          store(room, target, docId, actor)
+          const current = server.documents.get(room)
+          if (current) Y.applyUpdate(current, Y.encodeStateAsUpdate(target), 'whiteboard-save')
+          return outcome
+        })
+      }
       case '/internal/content-assets':
       case '/internal/contains-asset': {
         const current = version ? null : server.documents.get(room)

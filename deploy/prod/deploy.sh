@@ -35,12 +35,13 @@ check_legacy_images() {
 }
 
 deploy_frontend() {
+  $SSH "$HOST" 'bash -s' < deploy/prod/install-drawio.sh
   log "构建前端（base=${PUBLIC_BASE}）"
   # MSYS_NO_PATHCONV=1：在 Git Bash 下避免把 /scofendoc/ 误转成 Windows 路径（会生成错误的 /C:/... 资源地址）
   ( cd frontend && MSYS_NO_PATHCONV=1 VITE_BASE="${PUBLIC_BASE}" npm run build )
 
   log "上传静态产物到 /var/www/scofendoc"
-  rsync -az --delete -e "$SSH" frontend/dist/ "$HOST:/var/www/scofendoc/"
+  rsync -az --delete --exclude /drawio/ -e "$SSH" frontend/dist/ "$HOST:/var/www/scofendoc/"
 }
 
 deploy_collab() {

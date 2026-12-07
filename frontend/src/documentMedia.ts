@@ -1,6 +1,6 @@
 import { type InjectionKey } from 'vue'
 
-export type DocumentMediaContext = { docId: number; version?: string }
+export type DocumentMediaContext = { docId: number; version?: string; room?: string }
 export const documentMediaKey: InjectionKey<DocumentMediaContext> = Symbol('document media')
 
 export const privateImage = /^\/api\/docs\/([1-9][0-9]*)\/images\/([a-f0-9]{32})$/

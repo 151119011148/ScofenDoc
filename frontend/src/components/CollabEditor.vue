@@ -26,6 +26,7 @@ import { HocuspocusProvider } from '@hocuspocus/provider'
 import { COLLAB_URL } from '../config'
 import { api } from '../api'
 import AppIcon from './AppIcon.vue'
+import { whiteboardId, blankWhiteboard } from '../whiteboard'
 import { documentExtensions } from '../documentExtensions'
 import { documentMediaKey, isLegacyImage, privateImage } from '../documentMedia'
 
@@ -59,7 +60,7 @@ const props = withDefaults(
 )
 
 const editor = ref<Editor>()
-provide(documentMediaKey, { docId: props.docId })
+provide(documentMediaKey, { docId: props.docId, room: props.docName })
 /** 正文是否为空：空白文档里没有可见入口，用它显示「/ 插入 / 拖文件」提示 */
 const docEmpty = ref(true)
 const toolbarRef = ref<InstanceType<typeof SelectionToolbar> | null>(null)
@@ -209,6 +210,7 @@ const SLASH_GROUPS: SlashGroup[] = [
           run: (c) => c.insertTable({ rows: p.rows, cols: p.cols, withHeaderRow: true }),
         })),
       },
+      { key: 'whiteboard', label: '画板', hint: '可拖拽编辑的流程图、架构图', icon: '▧', color: '#26a269', keywords: '画板 白板 绘图 whiteboard drawio huaban baiban huitu', run: c => c.insertContent({ type: 'whiteboard', attrs: { id: whiteboardId(), xml: blankWhiteboard } }) },
       { key: 'mermaid', label: 'Mermaid 图', hint: 'flowchart / sequence 流程图', icon: '🖼', color: '#e67e22', keywords: 'mermaid liucheng tu flowchart sequence graph 图', run: (c) => c.insertContent({ type: 'mermaid', attrs: { code: 'graph TD\n  A[开始] --> B[结束]' } }) },
       { key: 'plantuml', label: 'PlantUML 图', hint: '时序图/类图/用例图', icon: '🌱', color: '#27ae60', keywords: 'plantuml puml uml shixu tu sequence class usecase 图', run: (c) => c.insertContent({ type: 'plantuml', attrs: { code: '@startuml\nAlice -> Bob: Hello\n@enduml' } }) },
     ],

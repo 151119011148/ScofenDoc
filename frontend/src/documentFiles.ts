@@ -3,6 +3,7 @@ import DOMPurify from 'dompurify'
 import { marked } from 'marked'
 import { api } from './api'
 import { imageRequest } from './documentMedia'
+import { whiteboardId, whiteboardPreview } from './whiteboard'
 
 const maxMarkdown = 8 * 1024 * 1024
 
@@ -22,6 +23,23 @@ export async function importMarkdown(file: File, editor: Editor, docId: number, 
   const source = await file.text()
   if (!source.trim()) throw new Error('Markdown 文件没有内容')
   const html = htmlDocument(clean(await marked.parse(source, { gfm: true })))
+  for (const code of html.querySelectorAll('pre > code.language-drawio')) {
+    const xml = code.textContent || ''
+    const root = new DOMParser().parseFromString(xml, 'application/xml')
+    if (xml.length > 1024 * 1024 || root.querySelector('parsererror') || !['mxfile', 'mxGraphModel'].includes(root.documentElement.tagName)) continue
+    const block = html.createElement('div')
+    block.setAttribute('data-whiteboard', '')
+    block.setAttribute('data-id', whiteboardId())
+    block.setAttribute('data-title', '导入的画板')
+    block.setAttribute('data-xml', xml)
+    const next = code.parentElement?.nextElementSibling
+    const image = next?.querySelector('img')
+    if (image && next?.childNodes.length === 1 && whiteboardPreview(image.getAttribute('src'))) {
+      block.setAttribute('data-preview', image.getAttribute('src')!)
+      next.remove()
+    }
+    code.parentElement?.replaceWith(block)
+  }
   for (const list of html.querySelectorAll('ul')) {
     const items = Array.from(list.children)
     const checkboxes = items.map(item => item.querySelector<HTMLInputElement>(
@@ -96,6 +114,7 @@ function renderMarkdown(node: Node): string {
   switch (node.tagName) {
     case 'P': return block(children())
     case 'DIV':
+      if (node.hasAttribute('data-whiteboard')) return fenced(node.dataset.xml || '', 'drawio') + children()
       if (node.classList.contains('mermaid-block')) return fenced(node.dataset.code || '', 'mermaid')
       if (node.classList.contains('plantuml-block')) return fenced(node.dataset.code || '', 'plantuml')
       if (node.hasAttribute('data-attachment')) {

@@ -1,0 +1,30 @@
+.whiteboard-wrap { margin: 24px 0; border: 1px solid #dfe4ea; border-radius: 8px; background: #fff; overflow: hidden; }
+.whiteboard-wrap.ProseMirror-selectednode { outline: 2px solid #95b4ff; }
+.whiteboard-tools { display: flex; align-items: center; gap: 6px; padding: 9px 12px; border-bottom: 1px solid #edf0f4; font: 12px/1.5 system-ui, sans-serif; }
+.whiteboard-label { display: flex; align-items: center; gap: 7px; flex: 1; min-width: 0; overflow: hidden; color: #59616f; text-overflow: ellipsis; white-space: nowrap; }
+.whiteboard-label .app-icon { color: #23a167; }
+.whiteboard-tools button { display: inline-flex; align-items: center; gap: 5px; border: 0; background: none; color: #646d7d; font: inherit; border-radius: 4px; padding: 4px 7px; cursor: pointer; }
+.whiteboard-tools button:hover { color: #3370ff; background: #f0f4ff; }
+.whiteboard-canvas { padding: 12px; min-height: 160px; }
+.whiteboard-canvas img { display: block; width: 100%; height: auto; margin: 0; box-shadow: none; }
+.whiteboard-empty { display: flex; width: 100%; flex-direction: column; align-items: center; justify-content: center; gap: 9px; padding: 30px 10px; min-height: 170px; border: 0; background: #fafcfe; color: #8c95a3; font: 13px/1.6 system-ui, sans-serif; cursor: pointer; }
+.whiteboard-empty strong { color: #485d83; font-weight: 500; }
+.whiteboard-wrap > small { display: block; padding: 3px 12px 8px; color: #48a170; font: 11px/1.5 system-ui, sans-serif; }
+.whiteboard-editor { position: fixed; inset: 0; z-index: 1200; background: #fff; display: flex; flex-direction: column; }
+.whiteboard-editor > header { display: flex; align-items: center; gap: 12px; min-height: 58px; padding: 9px 16px; border-bottom: 1px solid #e2e6ed; font-size: 13px; }
+.whiteboard-editor > header strong { color: #26a269; }
+.whiteboard-editor > header input { min-width: 100px; max-width: 340px; flex: 1; height: 32px; padding: 4px 8px; color: #343c48; border: 1px solid transparent; border-radius: 4px; font: inherit; }
+.whiteboard-editor > header input:focus { outline: none; border-color: #9bbaff; }
+.whiteboard-editor-status { flex: 1; color: #8f959e; font-size: 12px; }
+.whiteboard-editor > header button { height: 32px; padding: 0 11px; border: 1px solid #dce1e8; border-radius: 5px; background: #fff; color: #526078; font: inherit; cursor: pointer; white-space: nowrap; }
+.whiteboard-editor > header button.whiteboard-save { color: #fff; background: #3370ff; border-color: #3370ff; }
+.whiteboard-editor > header button:disabled { opacity: .5; cursor: not-allowed; }
+.whiteboard-editor > iframe { flex: 1; width: 100%; min-height: 0; border: 0; }
+.whiteboard-editor-error { padding: 10px 18px; margin: 0; color: #ce3838; background: #fff2f2; font-size: 13px; }
+@media (max-width: 768px) {
+  .whiteboard-tools { gap: 2px; padding: 6px; }
+  .whiteboard-editor > header { padding: 8px; gap: 6px; flex-wrap: wrap; }
+  .whiteboard-editor > header input { max-width: none; }
+  .whiteboard-editor-status { display: none; }
+  .whiteboard-editor > header button { font-size: 12px; padding: 0 7px; }
+}

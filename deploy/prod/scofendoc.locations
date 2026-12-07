@@ -25,6 +25,16 @@ location /scofendoc/files/ {
     return 404; # private document images
 }
 
+# 固定版本的自托管画板资源。仅此静态目录允许 opaque iframe 读取资源。
+location ^~ /scofendoc/drawio/ {
+    root /var/www;
+    try_files $uri $uri/ =404;
+    add_header Access-Control-Allow-Origin "*";
+    add_header X-Content-Type-Options "nosniff";
+    add_header Referrer-Policy "no-referrer";
+    expires 7d;
+}
+
 # 带 hash 的产物可长缓存
 location /scofendoc/assets/ {
     root /var/www;

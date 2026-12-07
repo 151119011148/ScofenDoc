@@ -3,6 +3,7 @@ node_modules/
 
 # 构建产物
 frontend/dist/
+frontend/public/drawio/
 backend/target/
 
 # 运行时数据（协同服务落盘）

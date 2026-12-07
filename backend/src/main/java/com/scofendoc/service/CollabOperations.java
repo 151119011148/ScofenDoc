@@ -40,6 +40,8 @@ public class CollabOperations {
                     .POST(HttpRequest.BodyPublishers.ofString(mapper.writeValueAsString(payload)))
                     .build();
             var response = http.send(request, HttpResponse.BodyHandlers.ofString());
+            if (operation.equals("/internal/whiteboard-save") && response.statusCode() == 409)
+                return mapper.valueToTree(Map.of("conflict", mapper.readTree(response.body()).path("error").asText("画板版本冲突，请重新打开")));
             if (response.statusCode() == 404) throw new IllegalArgumentException("版本不存在");
             if (response.statusCode() != 200) throw new IllegalStateException("协同服务未完成此操作，请重试");
             return mapper.readTree(response.body());

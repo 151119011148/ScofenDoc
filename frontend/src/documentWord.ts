@@ -50,6 +50,7 @@ export async function exportWord(editor: Editor, docId: number, title: string, p
   const warnings = new Set<string>()
   snapshot.descendants((node, pos) => {
     if (node.type.name === 'image') sources.add(String(node.attrs.src || ''))
+    if (node.type.name === 'whiteboard' && node.attrs.preview) sources.add(String(node.attrs.preview))
     if (!['heading', 'image', 'mermaid', 'plantuml', 'codeBlock'].includes(node.type.name)) return
     const element = editor.view.nodeDOM(pos)
     if (!(element instanceof HTMLElement)) return
@@ -134,7 +135,7 @@ export async function exportWord(editor: Editor, docId: number, title: string, p
 
   async function image(node: ProseMirrorNode, ctx: Context): Promise<Paragraph> {
     const svg = diagrams.get(node)
-    const key = svg || String(node.attrs.src || '')
+    const key = svg || String(node.attrs.preview || node.attrs.src || '')
     try {
       const media = await images.get(key)
       if (!media) throw new Error('图片无法读取')
@@ -245,6 +246,7 @@ export async function exportWord(editor: Editor, docId: number, title: string, p
       case 'orderedList': case 'bulletList': case 'taskList': return list(node, ctx, depth)
       case 'table': return [await table(node, ctx)]
       case 'image': return [await image(node, ctx)]
+      case 'whiteboard': return node.attrs.preview ? [await image(node, ctx)] : [new Paragraph('画板：' + (node.attrs.title || '空白画板'))]
       case 'mermaid': case 'plantuml': case 'codeBlock':
         if (diagrams.has(node)) return [await image(node, ctx)]
         if (node.type.name !== 'codeBlock' || /^(mermaid|plantuml|puml|uml)$/i.test(String(node.attrs.language))) {

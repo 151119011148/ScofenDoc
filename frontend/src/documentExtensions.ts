@@ -18,6 +18,7 @@ import ListItemHeading from './extensions/ListItemHeading'
 import { ParagraphStyle } from './extensions/ParagraphStyle'
 import { CommentMark } from './extensions/CommentMark'
 import { DocumentImage } from './extensions/DocumentImage'
+import WhiteboardBlock from './extensions/WhiteboardBlock'
 
 /** The live editor, file import and history preview must understand the same nodes and marks. */
 export function documentExtensions(editable: boolean) {
@@ -29,6 +30,6 @@ export function documentExtensions(editable: boolean) {
     Link.configure({ openOnClick: !editable, autolink: true, linkOnPaste: true, HTMLAttributes: { rel: 'noopener noreferrer' } }),
     Underline, TextStyle, Color, ParagraphStyle, CommentMark,
     DocumentImage.configure({ inline: false, allowBase64: false }),
-    MermaidBlock, AttachmentBlock, PlantUMLBlock, HeadingFold, HeadingNumber,
+    MermaidBlock, AttachmentBlock, PlantUMLBlock, WhiteboardBlock, HeadingFold, HeadingNumber,
   ]
 }

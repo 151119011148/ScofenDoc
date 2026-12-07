@@ -225,10 +225,11 @@ const searchHttp = http.createServer((req, res) => {
   if (req.method !== 'POST') return send(405, { error: 'method not allowed' })
 
   let body = ''
+  req.setEncoding('utf8')
   req.on('data', (chunk) => {
     body += chunk
     // 可见文档的 key 列表最多几百个，正常请求远小于 64KB；超了直接掐断
-    if (body.length > 256 * 1024) {
+    if (body.length > (req.url === '/internal/whiteboard-save' ? 3 * 1024 * 1024 : 256 * 1024)) {
       send(413, { error: 'payload too large' })
       req.destroy()
     }
