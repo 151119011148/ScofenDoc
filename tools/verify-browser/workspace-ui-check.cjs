@@ -129,6 +129,61 @@ async function main() {
     })
     await page.screenshot({ path: path.join(output, 'desktop.png') })
 
+    // Toolbar menus: readable hit areas, outside dismissal, mutual exclusion and selection safety.
+    const paragraphMenu = () => page.click('.bar .para-dd .num-main')
+    const numberMenu = () => page.click('.bar .num-dd:not(.para-dd) .num-caret')
+    const outside = async () => {
+      const point = await page.$eval('.main', element => { const box = element.getBoundingClientRect(); return { x: box.right - 12, y: box.top + 20 } })
+      await page.mouse.click(point.x, point.y)
+    }
+    assert.equal(await page.$eval('.bar > button', element => parseFloat(getComputedStyle(element).fontSize) >= 16 && element.offsetHeight >= 32), true)
+    await paragraphMenu()
+    assert.equal(await page.$eval('.para-dd-menu button', element => parseFloat(getComputedStyle(element).fontSize) >= 14 && element.offsetHeight >= 34), true, 'Menu rows must not shrink in the scroll container')
+    await page.click('.para-dd-menu .num-dd-group')
+    assert.ok(await page.$('.para-dd-menu'), 'Inside click keeps menu open')
+    await page.$eval('.para-dd-menu', element => { element.scrollTop = 200 })
+    assert.ok(await page.$('.para-dd-menu'), 'Menu remains open while scrolling its items')
+    await page.screenshot({ path: path.join(output, 'paragraph-menu.png') })
+    await outside()
+    assert.equal(await page.$('.para-dd-menu'), null, 'Blank page click dismisses paragraph menu')
+    await paragraphMenu(); await numberMenu()
+    assert.equal(await page.$('.para-dd-menu'), null)
+    assert.ok(await page.$('.bar .num-dd-menu'))
+    await paragraphMenu()
+    assert.equal(await page.$$eval('.bar .num-dd-menu', elements => elements.length), 1, 'Only one toolbar dropdown opens at a time')
+    await page.keyboard.press('Escape')
+    assert.equal(await page.$('.bar .num-dd-menu'), null)
+    await numberMenu(); await page.keyboard.press('Escape')
+    assert.equal(await page.$('.bar .num-dd-menu'), null)
+    await numberMenu(); await numberMenu()
+    assert.equal(await page.$('.bar .num-dd-menu'), null, 'Trigger toggles its menu closed')
+    await numberMenu(); await outside()
+    assert.equal(await page.$('.bar .num-dd-menu'), null, 'Outside click dismisses numbering menu too')
+    await paragraphMenu(); await page.focus('.bar > button')
+    assert.equal(await page.$('.bar .num-dd-menu'), null, 'Moving keyboard focus outside dismisses menu')
+    const selected = await page.evaluate(() => {
+      const editor = document.querySelector('.tiptap').editor
+      let range
+      editor.state.doc.descendants((node, pos) => {
+        if (!range && node.type.name === 'paragraph' && node.textContent.length > 3) range = { from: pos + 1, to: pos + 4 }
+      })
+      editor.chain().focus().setTextSelection(range).run()
+      return range
+    })
+    await paragraphMenu()
+    assert.deepEqual(await page.evaluate(() => { const { from, to } = document.querySelector('.tiptap').editor.state.selection; return { from, to } }), selected)
+    await (await button('大 · 18px', '.para-dd-menu button')).click()
+    assert.equal(await page.$('.para-dd-menu'), null, 'Choosing an item dismisses its menu')
+    const applied = await page.evaluate(() => {
+      const editor = document.querySelector('.tiptap').editor, { from, to, $from } = editor.state.selection
+      const fontSize = $from.parent.attrs.fontSize
+      editor.commands.unsetParagraphStyle()
+      return { from, to, fontSize }
+    })
+    assert.deepEqual({ from: applied.from, to: applied.to }, selected, 'Formatting preserves the selected text')
+    assert.equal(String(applied.fontSize), '18', 'Menu action applies to the original selection')
+    await outside()
+
     // Keyboard submenus, width preference and native download entry.
     await page.focus('.doc-menu-trigger'); await page.keyboard.press('ArrowDown'); await page.keyboard.press('ArrowRight')
     await page.keyboard.press('ArrowDown'); await page.keyboard.press('ArrowDown'); await page.keyboard.press('Enter')
@@ -185,6 +240,10 @@ async function main() {
     await page.waitForFunction(() => document.querySelector('.tiptap')?.editor.state.doc.childCount > 3 && document.querySelector('.connection-state')?.textContent.includes('协同已连接'))
     await page.screenshot({ path: path.join(output, 'mobile.png') })
     assert.equal(await page.evaluate(() => document.documentElement.scrollWidth <= innerWidth), true, 'No mobile horizontal overflow')
+    await page.tap('.bar .para-dd .num-main')
+    await page.waitForSelector('.para-dd-menu')
+    await page.tap('.title-input')
+    assert.equal(await page.$('.para-dd-menu'), null, 'Touch outside dismisses paragraph menu')
     await menu(); await (await button('下载为')).click(); await page.screenshot({ path: path.join(output, 'mobile-menu.png') })
     await page.keyboard.press('Escape')
     await action('文档评论'); await page.waitForSelector('.comment-sidebar')
@@ -212,7 +271,7 @@ async function main() {
     await page.waitForSelector('.home')
     assert.equal(await page.$('.workspace-topbar'), null)
     assert.deepEqual(errors, [])
-    console.log('PASS desktop/mobile layout, keyboard menus, width preference, reading/editing, focus, sticky toolbar, share, document info, outline, Word export and viewer permissions')
+    console.log('PASS readable toolbar menus, mouse/touch/keyboard dismissal, selection-safe formatting, desktop/mobile layout, Word export and viewer permissions')
     console.log(output)
   } catch (error) {
     if (page) {

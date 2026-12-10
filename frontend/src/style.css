@@ -1301,13 +1301,13 @@ body {
   align-items: center;
   gap: 9px;
   width: 100%;
-  height: 32px;
+  height: 34px;
   padding: 0 8px;
   border: none;
   border-radius: 6px;
   background: transparent;
   color: var(--text);
-  font-size: 13px;
+  font-size: 14px;
   text-align: left;
   cursor: pointer;
   white-space: nowrap;
@@ -1322,7 +1322,7 @@ body {
   align-items: center;
   justify-content: space-between;
   padding: 6px 8px 4px;
-  font-size: 11px;
+  font-size: 12px;
   color: var(--text-3);
 }
 .sel-mixed-tip { font-size: 10px; color: #e8912d; }
@@ -1336,22 +1336,22 @@ body {
   display: flex;
   align-items: center;
   gap: 5px;
-  height: 28px;
+  height: 32px;
   padding: 0 8px;
   border: none;
   border-radius: 6px;
   background: transparent;
   color: var(--text);
-  font-size: 12px;
+  font-size: 14px;
   text-align: left;
   cursor: pointer;
 }
 .sel-chip:hover { background: #f2f3f5; }
 .sel-chip.on { background: #eaf1ff; color: var(--brand); }
-.sel-chip small { color: var(--text-3); font-size: 10px; }
+.sel-chip small { color: var(--text-3); font-size: 12px; }
 .sel-chip.on small { color: var(--brand); }
 .sel-chip .sel-ic { font-size: 13px; width: 14px; }
-.sel-hint { padding: 4px 8px 2px; font-size: 10px; color: var(--text-3); }
+.sel-hint { padding: 4px 8px 2px; font-size: 12px; color: var(--text-3); }
 .sel-ic {
   display: inline-flex;
   align-items: center;
@@ -3446,13 +3446,13 @@ body {
 }
 .num-dd-menu {
   position: absolute;
-  top: 34px;
+  top: calc(100% + 6px);
   left: 0;
   z-index: 350;
   display: flex;
   flex-direction: column;
   gap: 2px;
-  width: 236px;
+  width: 248px;
   padding: 6px;
   background: #fff;
   border: 1px solid var(--line);
@@ -3473,18 +3473,20 @@ body {
 .num-dd-menu button:hover { background: #eaf1ff; color: var(--brand); }
 .num-dd-menu button.on { background: #eaf1ff; color: var(--brand); font-weight: 600; }
 .num-dd-group {
+  flex-shrink: 0;
   padding: 8px 10px 3px;
-  font-size: 11px;
+  font-size: 12px;
   color: var(--text-3);
 }
-.num-dd-sep { height: 1px; margin: 5px 2px; background: var(--line); }
+.num-dd-sep { flex-shrink: 0; height: 1px; margin: 5px 2px; background: var(--line); }
 /* 段落排版下拉项较多（4 对齐 + 4 行高 + 4 字号 + 2 操作），封顶可滚动，别顶出视口 */
 .para-dd-menu { max-height: 420px; overflow-y: auto; }
 .num-dd-tip {
+  flex-shrink: 0;
   padding: 7px 10px 4px;
   margin-top: 3px;
   border-top: 1px solid var(--line);
-  font-size: 11px;
+  font-size: 12px;
   line-height: 1.5;
   color: var(--text-3);
 }

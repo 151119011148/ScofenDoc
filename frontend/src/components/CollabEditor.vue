@@ -381,6 +381,8 @@ function scheduleColorMemory() {
 
 const barTick = ref(0)
 const numMenuOpen = ref(false)
+const numMenuEl = ref<HTMLElement | null>(null)
+const paraMenuEl = ref<HTMLElement | null>(null)
 
 const barState = computed(() => {
   void barTick.value
@@ -421,6 +423,17 @@ const barState = computed(() => {
  * 下拉里的能力与浮动条的段落面板共用同一套命令，跨多行选区一次改完。
  */
 const paraMenuOpen = ref(false)
+
+function closeBarMenus() {
+  numMenuOpen.value = false
+  paraMenuOpen.value = false
+}
+
+function toggleBarMenu(menu: 'number' | 'paragraph') {
+  const open = menu === 'number' ? !numMenuOpen.value : !paraMenuOpen.value
+  numMenuOpen.value = open && menu === 'number'
+  paraMenuOpen.value = open && menu === 'paragraph'
+}
 
 function applyBarParagraphStyle(patch: ParagraphStyleAttrs) {
   editor.value?.chain().focus().setParagraphStyle(patch).run()
@@ -489,15 +502,16 @@ function setAllNumbered(value: boolean, style?: 'ordered' | 'unordered') {
   numMenuOpen.value = false
 }
 
-/** 点格式栏之外收起「全文编号」下拉 */
-function onGlobalDown(e: MouseEvent) {
-  if (!numMenuOpen.value) return
-  const t = e.target as HTMLElement | null
-  if (!t?.closest?.('.num-dd')) numMenuOpen.value = false
+/** 鼠标、触屏或键盘焦点移到各自菜单之外时收起，不干扰正文选区。 */
+function onGlobalDown(e: Event) {
+  const target = e.target
+  if (!(target instanceof Node)) return
+  if (numMenuOpen.value && !numMenuEl.value?.contains(target)) numMenuOpen.value = false
+  if (paraMenuOpen.value && !paraMenuEl.value?.contains(target)) paraMenuOpen.value = false
 }
 
 function onGlobalKey(e: KeyboardEvent) {
-  if (e.key === 'Escape') numMenuOpen.value = false
+  if (e.key === 'Escape') closeBarMenus()
 }
 
 /* ---------------- 顶部栏吸顶状态 ---------------- */
@@ -1422,7 +1436,8 @@ onMounted(() => {
   })
 
   document.addEventListener('scroll', onAnyScroll, true)
-  document.addEventListener('mousedown', onGlobalDown, true)
+  document.addEventListener('pointerdown', onGlobalDown, true)
+  document.addEventListener('focusin', onGlobalDown, true)
   document.addEventListener('keydown', onGlobalKey)
 
   // 顶部格式栏吸顶：正文滚动容器是 .main，贴上边缘时给它加投影
@@ -1446,7 +1461,8 @@ onBeforeUnmount(() => {
   window.removeEventListener('resize', updateBarStuck)
   document.removeEventListener('mousemove', onDocMouseMove)
   document.removeEventListener('mousedown', onDocMouseMove)
-  document.removeEventListener('mousedown', onGlobalDown, true)
+  document.removeEventListener('pointerdown', onGlobalDown, true)
+  document.removeEventListener('focusin', onGlobalDown, true)
   document.removeEventListener('keydown', onGlobalKey)
   window.removeEventListener('mouseout', onWindowMouseOut)
   cancelPlusHide()
@@ -1462,7 +1478,7 @@ watch(
   () => props.editable,
   (v) => {
     editor.value?.setEditable(v)
-    if (!v) closeSlash()
+    if (!v) { closeSlash(); closeBarMenus() }
   },
 )
 
@@ -1600,14 +1616,14 @@ function onContentClick(e: MouseEvent) {
         <button :class="{ active: barState.h2 }" @click="applyBarHeading(2)">H2</button>
 
         <!-- 标题前缀：有序 1 / 1.1 与无序 ● ○ ■ 两种样式，▾ 里可全文切换 -->
-        <div class="num-dd">
+        <div ref="numMenuEl" class="num-dd">
           <button
             :class="['num-main', { active: barState.numbered }]"
             title="标题前缀：当前标题开关（有序 1 / 1.1 或无序 ● ○ ■）；列表项里会就地升为 H1 并留在列表中"
             @mousedown.prevent
             @click="toggleCurrentNumber"
           >№</button>
-          <button class="num-caret" title="标题前缀样式" @mousedown.prevent @click="numMenuOpen = !numMenuOpen">▾</button>
+          <button class="num-caret" title="标题前缀样式" :aria-expanded="numMenuOpen" @mousedown.prevent @click="toggleBarMenu('number')">▾</button>
           <div v-if="numMenuOpen" class="num-dd-menu">
             <span class="num-dd-group">当前标题</span>
             <button
@@ -1636,15 +1652,16 @@ function onContentClick(e: MouseEvent) {
 
         <!-- 段落排版：收进一个下拉，避免把顶部栏撑成两行遮挡正文表格 -->
         <span class="bar-sep" />
-        <div class="num-dd para-dd">
+        <div ref="paraMenuEl" class="num-dd para-dd">
           <button
             class="num-main"
             :class="{ active: !!barState.align }"
             title="段落排版：对齐 / 行高 / 字号（对选中多行一次生效）"
+            :aria-expanded="paraMenuOpen"
             @mousedown.prevent
-            @click="paraMenuOpen = !paraMenuOpen"
+            @click="toggleBarMenu('paragraph')"
           >¶</button>
-          <button class="num-caret" title="展开段落排版" @mousedown.prevent @click="paraMenuOpen = !paraMenuOpen">▾</button>
+          <button class="num-caret" title="展开段落排版" :aria-expanded="paraMenuOpen" @mousedown.prevent @click="toggleBarMenu('paragraph')">▾</button>
           <div v-if="paraMenuOpen" class="num-dd-menu para-dd-menu">
             <span class="num-dd-group">对齐</span>
             <button

@@ -105,11 +105,11 @@ button:focus-visible, summary:focus-visible, select:focus-visible { outline: 2px
 .document-workspace .collab { max-width: var(--page-width); border: 0; border-radius: 0; box-shadow: none; }
 .document-workspace .collab .bar { gap: 3px; padding: 6px 0; border-radius: 0; border-bottom: 1px solid #f0f1f3; background: #fff; }
 .document-workspace .collab .bar > .dot, .document-workspace .collab .bar > .status, .document-workspace .collab .bar > .bar-sep:first-of-type { display: none; }
-.document-workspace .collab .bar button { display: inline-flex; align-items: center; justify-content: center; border-color: transparent; background: none; border-radius: 4px; min-width: 29px; height: 28px; color: #4b515c; font-size: 13px; }
+.document-workspace .collab .bar button { display: inline-flex; align-items: center; justify-content: center; border-color: transparent; background: none; border-radius: 4px; min-width: 32px; height: 32px; color: #4b515c; font-size: 16px; }
 .document-workspace .collab .bar button:hover { background: #f1f3f5; }
 .document-workspace .collab .bar button.active { background: #edf2ff; color: #3370ff; border-color: transparent; }
-.document-workspace .collab .bar .num-caret { min-width: 16px; }
-.document-workspace .collab .bar .num-dd-menu button { display: flex; justify-content: flex-start; width: 100%; }
+.document-workspace .collab .bar .num-caret { min-width: 18px; }
+.document-workspace .collab .bar .num-dd-menu button { display: flex; justify-content: flex-start; width: 100%; min-height: 34px; height: auto; padding: 6px 10px; font-size: 14px; line-height: 20px; flex-shrink: 0; }
 .document-workspace .collab .content { padding: 22px 0 80px; }
 .document-workspace .collab .content-empty-tip { left: 0; top: 40px; font-size: 14px; }
 .document-workspace .ProseMirror { font-size: 16px; }
