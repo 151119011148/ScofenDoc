@@ -140,18 +140,20 @@ async function main() {
     })
     await page.screenshot({ path: path.join(output, 'desktop.png') })
 
-    assert.equal(await page.$eval('.bar', element => getComputedStyle(element).display), 'none', 'Formatting bar is optional by default')
+    assert.notEqual(await page.$eval('.bar', element => getComputedStyle(element).display), 'none', 'Formatting bar is visible by default without a saved preference')
     assert.equal(await page.$eval('.title-input', element => getComputedStyle(element).fontSize), '36px')
     assert.equal(await page.$eval('.tiptap', element => getComputedStyle(element).fontSize), '16px')
     const fixtureText = '在统一工作区维护产品结构、设计资料与交付内容。'
     const openBlock = async (value = fixtureText) => {
       await page.bringToFront()
-      const point = await page.evaluate(value => {
+      const point = await page.evaluate(async value => {
         const editor = document.querySelector('.tiptap').editor
         let position
         editor.state.doc.forEach((node, pos) => { if (position === undefined && node.textContent === value) position = pos })
         if (position === undefined) throw new Error('Missing fixture block')
         editor.chain().focus().setTextSelection(position + 1).scrollIntoView().run()
+        // Contextual table buttons change toolbar height; measure after Vue and focus layout settle.
+        await new Promise(resolve => requestAnimationFrame(() => requestAnimationFrame(resolve)))
         const rect = editor.view.nodeDOM(position).getBoundingClientRect()
         return { x: rect.left - 15, y: rect.top + 12 }
       }, value)
@@ -216,7 +218,10 @@ async function main() {
     await page.screenshot({ path: path.join(output, 'block-menu.png') })
     await page.click('.doc-menu-trigger')
     assert.equal(await page.$('.block-action-menu'), null, 'Document and block menus never overlap')
-    await (await button('显示格式工具栏')).click()
+    await (await button('隐藏格式工具栏')).click()
+    assert.equal(await page.$eval('.bar', element => getComputedStyle(element).display), 'none')
+    assert.equal(await page.evaluate(() => localStorage.getItem('scofendoc.formatToolbar.1')), 'false')
+    await action('显示格式工具栏')
     assert.equal(await page.evaluate(() => localStorage.getItem('scofendoc.formatToolbar.1')), 'true')
 
     // The real collaboration server must carry marks and mapped block actions to a second editor.
@@ -279,6 +284,16 @@ async function main() {
       await page.mouse.click(point.x, point.y)
     }
     assert.equal(await page.$eval('.bar > button', element => parseFloat(getComputedStyle(element).fontSize) >= 16 && element.offsetHeight >= 32), true)
+    const headingCount = await page.$$eval('.tiptap > h1, .tiptap > h2, .tiptap > h3, .tiptap > h4, .tiptap > h5, .tiptap > h6', headings => headings.length)
+    await numberMenu()
+    await page.screenshot({ path: path.join(output, 'numbering-menu.png') })
+    await (await button('全文设为有序编号', '.num-dd-menu button')).click()
+    assert.equal(await page.$$eval('.tiptap > [data-number-kind="ordered"]', headings => headings.length), headingCount, 'Full-document numbering reaches every heading')
+    if (!process.argv[4]) assert.deepEqual(await page.$$eval('.tiptap > [data-number]', headings => headings.slice(0, 2).map(heading => heading.dataset.number)), ['1.', '1.1.'])
+    await numberMenu(); await (await button('全文设为无序符号', '.num-dd-menu button')).click()
+    assert.equal(await page.$$eval('.tiptap > [data-number-kind="unordered"]', headings => headings.length), headingCount)
+    await numberMenu(); await (await button('全文关闭前缀', '.num-dd-menu button')).click()
+    assert.equal(await page.$$eval('.tiptap > [data-number]', headings => headings.length), 0)
     await paragraphMenu()
     assert.equal(await page.$eval('.para-dd-menu button', element => parseFloat(getComputedStyle(element).fontSize) >= 14 && element.offsetHeight >= 34), true, 'Menu rows must not shrink in the scroll container')
     await page.click('.para-dd-menu .num-dd-group')
@@ -365,7 +380,9 @@ async function main() {
     assert.ok(await page.$('.tiptap mark[data-highlight="#fbbfbc"]'))
     assert.ok(await page.$('.tiptap mark[data-highlight="#dbe6ff"]'))
     await page.goto(blockLink, { waitUntil: 'domcontentloaded' })
-    await page.waitForSelector('.tiptap .linked-block')
+    const linkedId = new URL(blockLink).searchParams.get('block')
+    await page.waitForSelector(`.tiptap [data-block-id="${linkedId}"]`)
+    assert.equal(await page.$eval(`.tiptap [data-block-id="${linkedId}"]`, element => { const r = element.getBoundingClientRect(); return r.bottom > 68 && r.top < innerHeight }), true, 'Block link resolves to a visible paragraph after reload')
     assert.notEqual(await page.$eval('.bar', element => getComputedStyle(element).display), 'none', 'Toolbar preference survives reload')
     await page.evaluate(() => { document.querySelector('.main').scrollTop = 0 })
 
@@ -422,6 +439,16 @@ async function main() {
     await page.waitForFunction(() => Math.abs(document.querySelector('.nav-rail').getBoundingClientRect().left) < 1)
     await page.screenshot({ path: path.join(output, 'mobile-navigation.png') })
     await page.mouse.click(380, 500)
+
+    // Explicitly hiding the toolbar is still remembered across reloads.
+    await page.waitForFunction(() => document.querySelector('.nav-rail').getBoundingClientRect().right <= 0)
+    await action('隐藏格式工具栏')
+    await page.waitForFunction(() => localStorage.getItem('scofendoc.formatToolbar.1') === 'false' && getComputedStyle(document.querySelector('.bar')).display === 'none')
+    await page.reload({ waitUntil: 'domcontentloaded' })
+    await page.waitForFunction(() => document.querySelector('.tiptap')?.getAttribute('contenteditable') === 'true')
+    assert.equal(await page.$eval('.bar', element => getComputedStyle(element).display), 'none')
+    await action('显示格式工具栏')
+    assert.notEqual(await page.$eval('.bar', element => getComputedStyle(element).display), 'none')
 
     // A viewer receives the new shell without gaining edit controls.
     viewer = true

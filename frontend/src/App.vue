@@ -87,7 +87,7 @@ const readingMode = ref(false)
 const focusMode = ref(false)
 const showDocInfo = ref(false)
 const pageWidth = ref<PageWidth>('standard')
-const formatToolbar = ref(false)
+const formatToolbar = ref(true)
 const collabStatus = ref({ connected: false, peers: 0, error: '' })
 const wordExport = ref<{ id: number; state: 'busy' | 'done' | 'error'; message: string }>()
 const wordDownload = shallowRef<{ id: number; title: string; blob: Blob }>()
@@ -940,7 +940,7 @@ function setPageWidth(width: PageWidth) {
 
 watch(() => session.value?.user.id, user => {
   const width = user ? localStorage.getItem(`scofendoc.pageWidth.${user}`) : null
-  formatToolbar.value = !!user && localStorage.getItem(`scofendoc.formatToolbar.${user}`) === 'true'
+  formatToolbar.value = !user || localStorage.getItem(`scofendoc.formatToolbar.${user}`) !== 'false'
   pageWidth.value = width === 'wide' || width === 'narrow' || width === 'full' ? width : 'standard'
 }, { immediate: true })
 

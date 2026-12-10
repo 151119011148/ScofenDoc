@@ -57,7 +57,7 @@ const props = withDefaults(
     wsUrl: COLLAB_URL,
     collabToken: '',
     editable: true,
-    toolbarVisible: false,
+    toolbarVisible: true,
     spaceId: 0,
     docId: 0,
   },
