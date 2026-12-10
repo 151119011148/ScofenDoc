@@ -15,6 +15,7 @@ import FindReplacePanel from './components/FindReplacePanel.vue'
 import DocumentGovernanceModal, { type GovernanceMode } from './components/DocumentGovernanceModal.vue'
 import DocumentShareModal from './components/DocumentShareModal.vue'
 import DocumentAttachments from './components/DocumentAttachments.vue'
+import DocumentTransferModal from './components/DocumentTransferModal.vue'
 import DocumentWorkflowModal from './components/DocumentWorkflowModal.vue'
 import ModalShell from './components/ModalShell.vue'
 import AppIcon from './components/AppIcon.vue'
@@ -69,7 +70,7 @@ const shareTarget = ref<Doc>()
 const showAttachments = ref(false)
 const showComments = ref(false)
 const focusThread = ref('')
-const workflow = ref<'copy' | 'templates' | 'import'>()
+const workflow = ref<'copy' | 'move' | 'templates' | 'import'>()
 const workflowSource = ref<Doc>()
 const favorite = ref(false)
 const isTemplate = ref(false)
@@ -830,6 +831,15 @@ function openWorkflow(mode: NonNullable<typeof workflow.value>, source?: Doc) {
   workflow.value = mode
 }
 
+async function onTransferCompleted(doc: Doc, mode: 'copy' | 'move', count: number) {
+  workflow.value = undefined
+  if (mode === 'move') clearUndo()
+  try {
+    await openHit({ ...doc, workspaceName: '', snippet: null })
+    flash(`${mode === 'copy' ? '已复制' : '已移动'} ${count} 篇文档`)
+  } catch (error) { showError(error) }
+}
+
 async function onWorkflowCreated(doc: Doc, file?: File) {
   workflow.value = undefined
   if (file) pendingImport.value = { id: doc.id, file, busy: false }
@@ -924,6 +934,7 @@ function documentAction(action: DocumentAction) {
     case 'comments': showComments.value = !showComments.value; break
     case 'child': void createDoc(doc.id); break
     case 'copy': openWorkflow('copy', doc); break
+    case 'move': openWorkflow('move', doc); break
     case 'template': void toggleTemplate(); break
     case 'word': case 'markdown': case 'pdf': void exportFile(action); break
     case 'versions': governance.value = 'versions'; break
@@ -1687,6 +1698,8 @@ boot()
             @create-child="createDoc($event.id)"
             @rename="renameDoc"
             @share="openDocumentShare"
+            @copy="openWorkflow('copy', $event)"
+            @move-to="openWorkflow('move', $event)"
             @attachments-loaded="updateAttachmentCount"
             @attachments-uploaded="onAttachmentsUploaded"
             @attachments-removed="onAttachmentsRemoved"
@@ -1911,7 +1924,9 @@ boot()
         <div><dt>当前权限</dt><dd>{{ docPermissions?.canManage ? '可管理' : canEditDoc ? '可编辑' : '仅查看' }}</dd></div>
       </dl>
     </ModalShell>
-    <DocumentWorkflowModal v-if="workflow" :key="workflow" :mode="workflow" :source="workflowSource"
+    <DocumentTransferModal v-if="(workflow === 'copy' || workflow === 'move') && workflowSource" :key="workflow + workflowSource.id" :mode="workflow" :source="workflowSource" :spaces="workspaces"
+      @close="workflow = undefined" @completed="onTransferCompleted" />
+    <DocumentWorkflowModal v-if="workflow && workflow !== 'copy' && workflow !== 'move'" :key="workflow" :mode="workflow" :source="workflowSource"
       :spaces="workspaces" :workspace-id="currentSpaceId" @close="workflow = undefined" @created="onWorkflowCreated" />
     <ModalShell v-if="notificationOpen" title="文档消息" @close="notificationOpen = false">
       <div class="notification-list">

@@ -28,6 +28,7 @@ export interface Doc {
 }
 
 export type DocShareRole = 'VIEWER' | 'EDITOR' | 'MANAGER'
+export interface TransferInfo { descendants: number; canCopyChildren: boolean; canMove: boolean; canMoveAcrossSpaces: boolean }
 export interface DocPermissions { canWrite: boolean; canManage: boolean }
 export interface DocVersion { id: string; name: string; kind: string; createdAt: string; actorName?: string }
 export interface SharedDoc { id: number; title: string; role: DocShareRole | 'OWNER' }
@@ -277,8 +278,11 @@ export const api = {
   template: (id: number) => request<{ enabled: boolean }>(`/docs/${id}/template`),
   setTemplate: (id: number, enabled: boolean) =>
     request<void>(`/docs/${id}/template`, { method: 'PUT', body: JSON.stringify({ enabled }) }),
-  copyDoc: (id: number, workspaceId: number, parentId: number | null, title: string) =>
-    request<Doc>(`/docs/${id}/copy`, { method: 'POST', body: JSON.stringify({ workspaceId, parentId, title }) }),
+  copyDoc: (id: number, workspaceId: number, parentId: number | null, title: string, includeChildren = false) =>
+    request<Doc>(`/docs/${id}/copy`, { method: 'POST', body: JSON.stringify({ workspaceId, parentId, title, includeChildren, origin: location.origin }) }),
+  transferInfo: (id: number) => request<TransferInfo>(`/docs/${id}/transfer-info`),
+  transferDoc: (id: number, workspaceId: number, parentId: number | null) =>
+    request<Doc>(`/docs/${id}/move`, { method: 'POST', body: JSON.stringify({ workspaceId, parentId }) }),
   mentionCandidates: (id: number) => request<ShareCandidate[]>(`/docs/${id}/mention-candidates`),
   notifyMentions: (id: number, threadId: string, body: string) =>
     request<void>(`/docs/${id}/mentions`, { method: 'POST', body: JSON.stringify({ threadId, body }) }),

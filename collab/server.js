@@ -247,6 +247,15 @@ const searchHttp = http.createServer((req, res) => {
         return send(200, { hits, ...searchIndex.stats() })
       }
       if (req.url === '/internal/stats') return send(200, searchIndex.stats())
+      if (req.url === '/internal/invalidate-access') {
+        if (!Array.isArray(payload.docIds) || payload.docIds.length > 1000 || payload.docIds.some(id => !/^[1-9][0-9]*$/.test(id))) throw new Error('无效的文档列表')
+        const ids = new Set(payload.docIds)
+        let closed = 0
+        for (const [connection, session] of connections) {
+          if (ids.has(String(session.docId))) { stopSession(connection, session, 'document-moved'); closed++ }
+        }
+        return send(200, { closed })
+      }
       const operation = files.handle(req.url, payload)
       if (operation) return send(operation.status, operation.result)
       return send(404, { error: 'not found' })

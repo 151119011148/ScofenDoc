@@ -4,7 +4,7 @@ import { announceMenu, listenForOtherMenus } from '../editorMenus'
 import AppIcon from './AppIcon.vue'
 
 export type DocumentAction = 'focus' | 'outline' | 'find' | 'favorite' | 'attachments' | 'comments' | 'child' | 'copy' | 'template'
-  | 'toolbar' | 'word' | 'markdown' | 'pdf' | 'versions' | 'share' | 'members' | 'info'
+  | 'toolbar' | 'move' | 'word' | 'markdown' | 'pdf' | 'versions' | 'share' | 'members' | 'info'
 export type PageWidth = 'narrow' | 'standard' | 'wide' | 'full'
 const props = defineProps<{
   favorite: boolean; template: boolean; canManage: boolean; canEdit: boolean; canCreate: boolean
@@ -97,6 +97,7 @@ onBeforeUnmount(() => { document.removeEventListener('pointerdown', outside, tru
         <button v-if="canCreate" type="button" role="menuitem" @click="action('child')"><AppIcon name="plus" /><span>新建子文档</span></button>
         <button v-if="canManage" type="button" role="menuitem" :disabled="busy" @click="action('template')"><AppIcon name="template" /><span>{{ template ? '移出空间模板' : '保存为空间模板' }}</span></button>
         <button type="button" role="menuitem" @click="action('copy')"><AppIcon name="copy" /><span>创建副本</span></button>
+        <button v-if="canEdit" type="button" role="menuitem" @click="action('move')"><AppIcon name="move" /><span>移动到</span></button>
       </div>
       <div class="document-menu-group">
         <div class="document-submenu-parent">

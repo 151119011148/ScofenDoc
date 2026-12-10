@@ -29,6 +29,31 @@ export function assetsOf(doc) {
 
 // Copy visible content into a fresh CRDT so old edits, tombstones and comments stay with the source.
 export function copyDocument(source, target, assetMap) {
+  function link(href) {
+    if (typeof href !== 'string' || !assetMap.documents) return href
+    const base = 'https://scofendoc.invalid'
+    try {
+      const url = new URL(href, base)
+      const relative = !/^[a-z][a-z\d+.-]*:/i.test(href) && !href.startsWith('//')
+      if (!relative && url.origin !== assetMap.origin) return href
+      if (!['/', '/scofendoc', '/scofendoc/'].includes(url.pathname)) return href
+      const id = url.searchParams.get('doc')
+      if (!/^[1-9][0-9]*$/.test(id || '')) return href
+      const destination = assetMap.documents[id]
+      if (!destination) return href
+      url.searchParams.set('doc', String(destination.id))
+      url.searchParams.set('space', String(destination.workspace))
+      if (href.startsWith('?')) return url.search + url.hash
+      return relative ? url.pathname + url.search + url.hash : url.href
+    } catch { return href }
+  }
+  function rewriteAttributes(value) {
+    if (!value) return value
+    return Object.fromEntries(Object.entries(value)
+      .filter(([name]) => name !== 'comment' && !name.startsWith('comment--'))
+      .map(([name, attrs]) => [name, (name === 'link' || name.startsWith('link--')) && attrs && typeof attrs === 'object'
+        ? { ...attrs, href: link(attrs.href) } : attrs]))
+  }
   function copy(fragment) {
     const nodes = []
     for (const node of fragment.toArray()) {
@@ -36,8 +61,7 @@ export function copyDocument(source, target, assetMap) {
         const text = new Y.XmlText()
         text.applyDelta(node.toDelta().map(({ insert, attributes }) => ({
           insert,
-          attributes: attributes && Object.fromEntries(Object.entries(attributes)
-            .filter(([name]) => name !== 'comment' && !name.startsWith('comment--'))),
+          attributes: rewriteAttributes(attributes),
         })))
         nodes.push(text)
       } else if (node instanceof Y.XmlElement) {

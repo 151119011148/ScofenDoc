@@ -11,6 +11,8 @@ import com.scofendoc.service.DocumentService;
 import com.scofendoc.service.DocumentTrash;
 import com.scofendoc.service.DocumentPreferences;
 import com.scofendoc.service.DocumentCopies;
+import com.scofendoc.service.DocumentMoves;
+import com.scofendoc.service.DocumentTreeScope;
 import org.springframework.web.bind.annotation.*;
 
 import java.util.List;
@@ -31,12 +33,17 @@ public class DocController {
     private final DocumentTrash trash;
     private final DocumentPreferences preferences;
     private final DocumentCopies copies;
+    private final DocumentMoves moves;
+    private final DocumentTreeScope treeScope;
 
-    public DocController(DocumentService service, DocumentTrash trash, DocumentPreferences preferences, DocumentCopies copies) {
+    public DocController(DocumentService service, DocumentTrash trash, DocumentPreferences preferences, DocumentCopies copies,
+                         DocumentMoves moves, DocumentTreeScope treeScope) {
         this.service = service;
         this.trash = trash;
         this.preferences = preferences;
         this.copies = copies;
+        this.moves = moves;
+        this.treeScope = treeScope;
     }
 
     /* ---------------- 空间 ---------------- */
@@ -110,9 +117,22 @@ public class DocController {
     }
 
     @PostMapping("/docs/{id}/copy")
-    public DocDto copy(@PathVariable Long id, @RequestBody CreateDocRequest request) {
-        return copies.copy(id, request.workspaceId(), request.parentId(), request.title(), CurrentUser.id());
+    public DocDto copy(@PathVariable Long id, @RequestBody CopyRequest request) {
+        return copies.copy(id, request.workspaceId(), request.parentId(), request.title(),
+                Boolean.TRUE.equals(request.includeChildren()), request.origin(), CurrentUser.id());
     }
+
+    public record CopyRequest(Long workspaceId, Long parentId, String title, Boolean includeChildren, String origin) {}
+
+    @GetMapping("/docs/{id}/transfer-info")
+    public DocumentTreeScope.Info transferInfo(@PathVariable Long id) { return treeScope.info(id, CurrentUser.id()); }
+
+    @PostMapping("/docs/{id}/move")
+    public DocDto move(@PathVariable Long id, @RequestBody MoveRequest request) {
+        return moves.move(id, request.workspaceId(), request.parentId(), CurrentUser.id());
+    }
+
+    public record MoveRequest(Long workspaceId, Long parentId) {}
 
     public record Template(boolean enabled) {}
 

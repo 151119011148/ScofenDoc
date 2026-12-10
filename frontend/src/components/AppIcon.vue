@@ -21,6 +21,7 @@ const paths: Record<string, string> = {
   attachment: 'm8 13 6-6a3 3 0 0 1 4 4l-8 8a5 5 0 0 1-7-7l9-9a4 4 0 0 1 6 6l-8 8a1 1 0 0 1-2-2l7-7',
   star: 'm12 3 2.8 5.7 6.2.9-4.5 4.4 1.1 6.2-5.6-3-5.6 3 1.1-6.2L3 9.6l6.2-.9z',
   history: 'M3 11a9 9 0 1 1 2 7 M3 4v7h7 M12 7v6l4 2',
+  move: 'M3 5h7l2 3h9v13H3z M12 12h7 M16 9l3 3-3 3',
   copy: 'M8 8h13v13H8z M16 4V2H2v14h2',
   link: 'm10 13 4-4 M8 16l-2 2a4 4 0 0 1-6-6l5-5a4 4 0 0 1 6 0 M16 8l2-2a4 4 0 0 1 6 6l-5 5a4 4 0 0 1-6 0',
   template: 'M3 3h18v18H3z M3 9h18 M9 9v12',

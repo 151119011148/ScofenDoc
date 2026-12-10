@@ -142,12 +142,22 @@ export function createCollabFiles(dataDir, server) {
         }
         return withDocument(state(room), inspect)
       }
+      case '/internal/prepare-copy': {
+        const next = roomFile(newRoom)
+        if (fs.existsSync(next) || server.documents.has(newRoom) || isBlocked(room)) throw new Error('房间正在切换')
+        const bytes = state(room)
+        return withDocument(bytes, source => {
+          const assets = assetsOf(source)
+          atomicallyWrite(next, bytes)
+          return ok(assets)
+        })
+      }
       case '/internal/copy-content': {
         const next = roomFile(newRoom)
-        if (fs.existsSync(next) || isBlocked(room)) throw new Error('房间正在切换')
+        if (isBlocked(room) || server.documents.has(newRoom) || (payload.prepared ? !fs.existsSync(next) : fs.existsSync(next))) throw new Error('房间正在切换')
         const target = new Y.Doc()
         try {
-          withDocument(state(room), source => copyDocument(source, target, assetMap))
+          withDocument(payload.prepared ? fs.readFileSync(next) : state(room), source => copyDocument(source, target, assetMap))
           atomicallyWrite(next, Y.encodeStateAsUpdate(target))
           updateFromDoc(newRoom, target, next)
           return ok({ copied: true })
@@ -159,6 +169,12 @@ export function createCollabFiles(dataDir, server) {
         fs.rmSync(roomFile(newRoom), { force: true })
         forgetDocument(newRoom)
         return ok({ discarded: true })
+      case '/internal/discard-copies': {
+        if (!Array.isArray(rooms) || rooms.length > 1000) throw new Error('无效的副本列表')
+        const targets = rooms.map(key => [key, roomFile(key)])
+        for (const [key, file] of targets) { fs.rmSync(file, { force: true }); forgetDocument(key) }
+        return ok({ discarded: true })
+      }
       case '/internal/versions':
         return ok(history(docId))
       case '/internal/snapshot':

@@ -24,6 +24,8 @@ const emit = defineEmits<{
   (e: 'remove', doc: Doc): void
   (e: 'remove-many', docs: Doc[]): void
   (e: 'share', doc: Doc): void
+  (e: 'copy', doc: Doc): void
+  (e: 'move-to', doc: Doc): void
   (e: 'attachments-loaded', docId: number, count: number): void
   (e: 'attachments-uploaded', docId: number, count: number): void
   (e: 'attachments-removed', docId: number): void
@@ -537,7 +539,7 @@ function closeMenu() {
   menu.value = null
 }
 
-function onMenuPick(action: 'child' | 'rename' | 'remove' | 'attachments' | 'share') {
+function onMenuPick(action: 'child' | 'rename' | 'remove' | 'attachments' | 'share' | 'copy' | 'move-to') {
   const m = menu.value
   if (!m) return
   closeMenu()
@@ -546,6 +548,8 @@ function onMenuPick(action: 'child' | 'rename' | 'remove' | 'attachments' | 'sha
     return
   }
   if (action === 'share') return emit('share', m.doc)
+  if (action === 'copy') return emit('copy', m.doc)
+  if (action === 'move-to' && !props.readonly) return emit('move-to', m.doc)
   if (props.readonly) return
   if (action === 'child') return emit('create-child', m.doc)
   if (action === 'rename') return startRename(m.doc)
@@ -722,6 +726,8 @@ onBeforeUnmount(() => {
         <button v-if="!menu.batch" class="ctx-item" @click="onMenuPick('share')">
           <span class="k">↗</span>分享
         </button>
+        <button v-if="!menu.batch" class="ctx-item" @click="onMenuPick('copy')"><AppIcon name="copy" :size="16" />复制文档</button>
+        <button v-if="!readonly && !menu.batch" class="ctx-item" @click="onMenuPick('move-to')"><AppIcon name="move" :size="16" />移动到</button>
         <button v-if="!readonly && !menu.batch" class="ctx-item" @click="onMenuPick('child')">
           <span class="k">＋</span>新建子文档
         </button>
