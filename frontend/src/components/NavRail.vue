@@ -1,6 +1,7 @@
 <script setup lang="ts">
 import { computed, onBeforeUnmount, onMounted, ref } from 'vue'
 import type { User, Workspace } from '../api'
+import { announceMenu, listenForOtherMenus } from '../editorMenus'
 import AppIcon from './AppIcon.vue'
 
 /**
@@ -45,13 +46,30 @@ const emit = defineEmits<{
 
 const searchEl = ref<HTMLInputElement>()
 const rail = ref<HTMLElement>()
-function closePopovers(event: PointerEvent) {
+const menuOwner = {}
+let stopMenus = () => {}
+function closeAllPopovers() { rail.value?.querySelectorAll('details[open]').forEach(details => details.removeAttribute('open')) }
+function onMenuToggle(event: Event) { if (event.target instanceof HTMLDetailsElement && event.target.open) announceMenu(menuOwner) }
+function onMenuEscape(event: KeyboardEvent) { if (event.key === 'Escape') closeAllPopovers() }
+function closePopovers(event: Event) {
   rail.value?.querySelectorAll('details[open]').forEach(details => {
     if (!details.contains(event.target as Node)) details.removeAttribute('open')
   })
 }
-onMounted(() => document.addEventListener('pointerdown', closePopovers))
-onBeforeUnmount(() => document.removeEventListener('pointerdown', closePopovers))
+onMounted(() => {
+  stopMenus = listenForOtherMenus(menuOwner, closeAllPopovers)
+  document.addEventListener('pointerdown', closePopovers, true)
+  document.addEventListener('focusin', closePopovers)
+  document.addEventListener('keydown', onMenuEscape)
+  rail.value?.addEventListener('toggle', onMenuToggle, true)
+})
+onBeforeUnmount(() => {
+  stopMenus()
+  document.removeEventListener('pointerdown', closePopovers, true)
+  document.removeEventListener('focusin', closePopovers)
+  document.removeEventListener('keydown', onMenuEscape)
+  rail.value?.removeEventListener('toggle', onMenuToggle, true)
+})
 
 /** 供 App 在按下 Ctrl+K 时把焦点丢进搜索框 */
 defineExpose({ focusSearch: () => searchEl.value?.focus() })

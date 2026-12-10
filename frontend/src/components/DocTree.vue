@@ -1,4 +1,5 @@
 <script setup lang="ts">
+import { announceMenu, listenForOtherMenus } from '../editorMenus'
 import AppIcon from './AppIcon.vue'
 import { computed, nextTick, onBeforeUnmount, onMounted, ref, watch } from 'vue'
 import type { Doc } from '../api'
@@ -492,6 +493,8 @@ const MENU_PAD = 8
 /** 打开时刻，用于忽略打开瞬间由焦点/布局变化引发的滚动 */
 let menuOpenedAt = 0
 
+const menuOwner = {}
+let stopMenus = () => {}
 function showMenu(doc: Doc, x: number, y: number) {
   if (props.disabled || editingId.value !== null) return
   // 右键的行在多选内 → 菜单作用于整批；否则清掉遗留多选，只针对这一篇
@@ -500,6 +503,7 @@ function showMenu(doc: Doc, x: number, y: number) {
       ? rows.value.filter((r) => selectedIds.value.has(r.doc.id)).map((r) => r.doc)
       : null
   if (!batch) clearSelection()
+  announceMenu(menuOwner)
   menu.value = { doc, batch }
   menuPos.value = { x, y }
   menuOpenedAt = Date.now()
@@ -559,12 +563,14 @@ function onGlobalScroll() {
 }
 
 onMounted(() => {
+  stopMenus = listenForOtherMenus(menuOwner, closeMenu)
   window.addEventListener('keydown', onGlobalKeydown)
   window.addEventListener('scroll', onGlobalScroll, true)
   window.addEventListener('resize', onGlobalScroll)
 })
 
 onBeforeUnmount(() => {
+  stopMenus()
   window.removeEventListener('keydown', onGlobalKeydown)
   window.removeEventListener('scroll', onGlobalScroll, true)
   window.removeEventListener('resize', onGlobalScroll)

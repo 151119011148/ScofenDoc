@@ -102,6 +102,7 @@ export async function exportWord(editor: Editor, docId: number, title: string, p
           case 'strike': options.strike = true; break
           case 'underline': options.underline = {}; break
           case 'code': options.font = 'Consolas'; options.shading = { fill: 'F1F3F6' }; break
+          case 'highlight': options.shading = { fill: color(mark.attrs.color) || 'FFF1B8' }; break
           case 'textStyle': options.color = color(mark.attrs.color); break
           case 'link': href = link(mark.attrs.href); break
         }
@@ -122,7 +123,7 @@ export async function exportWord(editor: Editor, docId: number, title: string, p
     const prefix = prefixes.get(node)
     return new Paragraph({
       alignment: alignment(node.attrs.textAlign || ctx.align),
-      indent: ctx.indent ? { left: ctx.indent } : undefined,
+      indent: ctx.indent || node.attrs.indent ? { left: (ctx.indent || 0) + Math.min(8, Math.max(0, Number(node.attrs.indent) || 0)) * 360 } : undefined,
       run: Number.isFinite(size) ? { size: Math.round(size * 1.5) } : undefined,
       spacing: { before: heading ? 220 : 0, after: 100, line: Number.isFinite(line) ? Math.round(line * 240) : 276 },
       heading: heading ? HeadingLevel[('HEADING_' + level) as keyof typeof HeadingLevel] : undefined,

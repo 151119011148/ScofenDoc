@@ -20,9 +20,10 @@ export type ParagraphStyleAttrs = {
   textAlign?: string | null
   lineHeight?: string | null
   fontSize?: string | null
+  indent?: string | null
 }
 
-const KEYS = ['textAlign', 'lineHeight', 'fontSize'] as const
+const KEYS = ['textAlign', 'lineHeight', 'fontSize', 'indent'] as const
 
 export const ALIGN_OPTIONS = [
   { label: '左对齐', value: 'left', icon: '☰' },
@@ -40,7 +41,7 @@ export const LINE_HEIGHT_OPTIONS = [
 
 export const FONT_SIZE_OPTIONS = [
   { label: '小', value: '13' },
-  { label: '标准', value: '15.5' },
+  { label: '标准', value: '16' },
   { label: '大', value: '18' },
   { label: '特大', value: '22' },
 ] as const
@@ -76,6 +77,12 @@ function textblocks(state: { doc: PMNode; selection: any }): { pos: number; node
 }
 
 const definitions = {
+  indent: {
+    default: null as string | null,
+    parseHTML: (el: HTMLElement) => /^[1-8]$/.test(el.dataset.indent || '') ? el.dataset.indent! : null,
+    renderHTML: (attrs: Record<string, any>) => /^[1-8]$/.test(attrs.indent || '')
+      ? { 'data-indent': attrs.indent, style: `margin-left:${Number(attrs.indent) * 24}px` } : {},
+  },
   textAlign: {
     default: null as string | null,
     parseHTML: (el: HTMLElement) => el.getAttribute('data-text-align') || el.style.textAlign || null,

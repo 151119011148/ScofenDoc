@@ -5,3 +5,5 @@ import './workspace.css'
 import './whiteboard.css'
 
 createApp(App).mount('#app')
+
+import './documentUi.css'

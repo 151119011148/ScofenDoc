@@ -16,6 +16,8 @@ import {
   type ParagraphStyleAttrs,
 } from '../extensions/ParagraphStyle'
 import { CellDragSelect } from '../extensions/CellDragSelect'
+import BlockMenu from './BlockMenu.vue'
+import { announceMenu, listenForOtherMenus } from '../editorMenus'
 import SelectionToolbar from './SelectionToolbar.vue'
 import TableTools from './TableTools.vue'
 import ImageLightbox from './ImageLightbox.vue'
@@ -40,6 +42,7 @@ const props = withDefaults(
     collabToken?: string
     /** 只读：空间角色为 VIEWER 时为 false，只能看不能改 */
     editable?: boolean
+    toolbarVisible?: boolean
     /** 当前空间 id：站内链接没带 space 参数时用它兜底 */
     spaceId?: number
     /** 当前文档 id：附件上传要绑定文档做写权限校验 */
@@ -54,11 +57,14 @@ const props = withDefaults(
     wsUrl: COLLAB_URL,
     collabToken: '',
     editable: true,
+    toolbarVisible: false,
     spaceId: 0,
     docId: 0,
   },
 )
 
+const menuOwner = {}
+let stopMenus = () => {}
 const editor = ref<Editor>()
 provide(documentMediaKey, { docId: props.docId, room: props.docName })
 /** 正文是否为空：空白文档里没有可见入口，用它显示「/ 插入 / 拖文件」提示 */
@@ -115,7 +121,7 @@ const emit = defineEmits<{
   /** 编辑器实例就绪后上报，供大纲/折叠等外部面板使用 */
   (e: 'editor-ready', editor: Editor): void
   /** 点了站内链接：交给外层切换文档并滚到锚点，不整页刷新 */
-  (e: 'navigate', payload: { spaceId: number; docId: number; anchor: string }): void
+  (e: 'navigate', payload: { spaceId: number; docId: number; anchor: string; block?: string }): void
   (e: 'access-lost'): void
   (e: 'authorized', canWrite: boolean): void
   (e: 'attachments-uploaded', docId: number, count: number): void
@@ -236,6 +242,8 @@ const menuSource = ref<'slash' | 'plus'>('slash')
 /** 块菜单要在「当前块之后」插入，记录目标块的结束 pos */
 const plusBlockTo = ref(0)
 /** 行内 + 按钮本身的位置（相对正文容器） */
+const blockMenuActive = ref(false)
+const plusTargetPos = ref(0)
 const plusDotX = ref(0)
 const plusDotY = ref(0)
 const plusDotVisible = ref(false)
@@ -423,6 +431,7 @@ const barState = computed(() => {
  * 下拉里的能力与浮动条的段落面板共用同一套命令，跨多行选区一次改完。
  */
 const paraMenuOpen = ref(false)
+const barMenuStyle = ref<Record<string, string>>({})
 
 function closeBarMenus() {
   numMenuOpen.value = false
@@ -431,6 +440,16 @@ function closeBarMenus() {
 
 function toggleBarMenu(menu: 'number' | 'paragraph') {
   const open = menu === 'number' ? !numMenuOpen.value : !paraMenuOpen.value
+  if (open) {
+    announceMenu(menuOwner)
+    const element = menu === 'number' ? numMenuEl.value : paraMenuEl.value
+    const rect = element?.getBoundingClientRect()
+    if (rect) {
+      const availableBelow = innerHeight - rect.bottom - 16
+      const top = availableBelow >= 240 ? rect.bottom + 6 : Math.max(8, rect.top - Math.min(420, rect.top - 16))
+      barMenuStyle.value = { position: 'fixed', left: Math.max(8, Math.min(rect.left, innerWidth - 264)) + 'px', top: top + 'px', maxHeight: Math.max(120, innerHeight - top - 8) + 'px' }
+    }
+  }
   numMenuOpen.value = open && menu === 'number'
   paraMenuOpen.value = open && menu === 'paragraph'
 }
@@ -572,6 +591,7 @@ function syncSlash(revealPlus = false) {
   slashQuery.value = query
   menuSource.value = 'slash'
   plusDotVisible.value = false
+  if (!slashOpen.value) announceMenu(menuOwner)
   slashOpen.value = true
 }
 
@@ -699,7 +719,7 @@ function applyPlusHover(x: number, y: number) {
     return
   }
   const el = document.elementFromPoint(x, y) as HTMLElement | null
-  const onPlusOrMenu = !!el?.closest('.plus-dot') || !!el?.closest('.slash-menu')
+  const onPlusOrMenu = !!el?.closest('.block-gutter, .block-action-menu, .slash-menu')
 
   // 键入「/」唤起的斜杠菜单开着时，不弹 ＋（两套菜单同时出现会让人不知道在选什么）
   if (slashOpen.value && menuSource.value === 'slash') {
@@ -724,6 +744,24 @@ function onDocMouseMove(ev: MouseEvent) {
   if (plusRaf) return
   plusRaf = requestAnimationFrame(() => {
     plusRaf = 0
+    if (!blockMenuActive.value && !slashOpen.value && !ev.buttons) {
+      const ed = editor.value
+      const element = document.elementFromPoint(plusPointer.x, plusPointer.y)
+      if (ed && !ed.isDestroyed && element && element !== ed.view.dom && ed.view.dom.contains(element)) {
+        let blockElement = element
+        while (blockElement.parentElement && blockElement.parentElement !== ed.view.dom) blockElement = blockElement.parentElement
+        const boundary = ed.view.posAtDOM(blockElement, 0)
+        if (boundary < 0 || boundary > ed.state.doc.content.size) return
+        const resolved = ed.state.doc.resolve(boundary)
+        let position = resolved.depth ? resolved.before(1) : boundary
+        // Atom node views can report either boundary; verify the DOM identity before targeting.
+        if (ed.view.nodeDOM(position) !== blockElement) {
+          position = -1
+          ed.state.doc.forEach((_node, pos) => { if (ed.view.nodeDOM(pos) === blockElement) position = pos })
+        }
+        if (position >= 0) syncPlusDot(true, position)
+      }
+    }
     applyPlusHover(plusPointer.x, plusPointer.y)
   })
 }
@@ -740,7 +778,8 @@ function onWindowMouseOut(ev: MouseEvent) {
  * @param reveal 光标搬家后调用：把 ＋ 直接送到新位置并显示出来（否则要等鼠标自己挪过去，
  *               键盘移动光标时鼠标还在老地方，按钮永远不会跟过去）。滚动/缩放只摆位置，不改显隐。
  */
-function syncPlusDot(reveal = false) {
+function syncPlusDot(reveal = false, hoveredPosition?: number) {
+  if (blockMenuActive.value) return
   const ed = editor.value
   if (!ed || ed.isDestroyed || !props.editable) {
     plusAnchor.ok = false
@@ -748,14 +787,14 @@ function syncPlusDot(reveal = false) {
     return
   }
   const { state } = ed
-  const { $from } = state.selection
+  const $from = hoveredPosition === undefined ? state.selection.$from : state.doc.resolve(hoveredPosition)
   // 有选区 / 在代码块里 / 光标不在任何顶层块内（比如选中了一张图）→ 不给 ＋
-  if (!state.selection.empty || $from.depth < 1 || $from.parent.type.name === 'codeBlock') {
+  if (hoveredPosition === undefined && (!state.selection.empty || $from.depth < 1 || $from.parent.type.name === 'codeBlock')) {
     plusAnchor.ok = false
     hidePlusDotNow()
     return
   }
-  const start = $from.before(1)
+  const start = hoveredPosition ?? $from.before(1)
   const node = state.doc.nodeAt(start)
   const dom = node ? ed.view.nodeDOM(start) : null
   const rect = dom instanceof HTMLElement ? dom.getBoundingClientRect() : null
@@ -821,6 +860,7 @@ function syncPlusDot(reveal = false) {
   // 光标真的换位置了吗？（协作者在别处打字也会触发 selectionUpdate，
   // 那种情况不该把 ＋ 从用户眼前重新弹出来）
   const moved = start !== plusAnchor.blockStart || $from.pos !== plusAnchor.caretPos
+  plusTargetPos.value = start
   plusAnchor.blockStart = start
   plusAnchor.caretPos = $from.pos
 
@@ -836,8 +876,22 @@ function syncPlusDot(reveal = false) {
   // 光标换行时浏览器常会自动滚动一下，这里若按鼠标位置重判，刚露面的 ＋ 会立刻被收掉。
 }
 
+function onBlockInsert(position: number) {
+  const ed = editor.value
+  if (!ed || !props.editable) return
+  const block = ed.state.doc.nodeAt(position)
+  const dom = ed.view.nodeDOM(position)
+  if (!block || !(dom instanceof HTMLElement)) return
+  const rect = dom.getBoundingClientRect()
+  plusBlockTo.value = position + block.nodeSize
+  plusDotX.value = rect.left - 26
+  plusDotY.value = rect.top
+  openPlusMenu()
+}
+
 /** 点击/悬停行内 + 按钮：打开块菜单（复用斜杠菜单渲染，但插入语义为「块后插入」） */
 function openPlusMenu() {
+  announceMenu(menuOwner)
   const ed = editor.value
   if (!ed) return
   // 已经开着就不要再重算位置——鼠标从菜单挪回 + 上时 mouseenter 会再触发一次，
@@ -1259,6 +1313,7 @@ function moveSlash(delta: number) {
 /* ---------------- 编辑器 ---------------- */
 
 onMounted(() => {
+  stopMenus = listenForOtherMenus(menuOwner, () => { closeBarMenus(); closeSlash() })
   provider = new HocuspocusProvider({
     url: props.wsUrl,
     name: props.docName,
@@ -1456,6 +1511,7 @@ onMounted(() => {
 })
 
 onBeforeUnmount(() => {
+  stopMenus()
   document.removeEventListener('scroll', onAnyScroll, true)
   barScrollHost?.removeEventListener('scroll', updateBarStuck)
   window.removeEventListener('resize', updateBarStuck)
@@ -1565,6 +1621,7 @@ function onContentClick(e: MouseEvent) {
       spaceId: Number(url.searchParams.get('space')) || props.spaceId,
       docId,
       anchor: url.searchParams.get('h') || '',
+      block: url.searchParams.get('block') || '',
     })
     return
   }
@@ -1581,7 +1638,7 @@ function onContentClick(e: MouseEvent) {
 
 <template>
   <div class="collab">
-    <div ref="barEl" :class="['bar', { stuck: barStuck }]">
+    <div v-show="toolbarVisible" ref="barEl" :class="['bar', { stuck: barStuck }]">
       <span :class="['dot', connected ? 'on' : 'off']" />
       <span class="status">
         <template v-if="authError">{{ authError }}</template>
@@ -1624,7 +1681,7 @@ function onContentClick(e: MouseEvent) {
             @click="toggleCurrentNumber"
           >№</button>
           <button class="num-caret" title="标题前缀样式" :aria-expanded="numMenuOpen" @mousedown.prevent @click="toggleBarMenu('number')">▾</button>
-          <div v-if="numMenuOpen" class="num-dd-menu">
+          <div v-if="numMenuOpen" class="num-dd-menu" :style="barMenuStyle">
             <span class="num-dd-group">当前标题</span>
             <button
               :class="{ on: barState.numbered && barState.numberStyle === 'ordered' }"
@@ -1662,7 +1719,7 @@ function onContentClick(e: MouseEvent) {
             @click="toggleBarMenu('paragraph')"
           >¶</button>
           <button class="num-caret" title="展开段落排版" :aria-expanded="paraMenuOpen" @mousedown.prevent @click="toggleBarMenu('paragraph')">▾</button>
-          <div v-if="paraMenuOpen" class="num-dd-menu para-dd-menu">
+          <div v-if="paraMenuOpen" class="num-dd-menu para-dd-menu" :style="barMenuStyle">
             <span class="num-dd-group">对齐</span>
             <button
               v-for="o in ALIGN_OPTIONS"
@@ -1843,18 +1900,7 @@ function onContentClick(e: MouseEvent) {
       <div class="slash-foot">↑↓ 选择 · Enter 确认 · Esc 关闭</div>
     </div>
 
-    <!-- 行内 + 按钮：光标所在块左侧，悬停弹出块菜单；菜单开着时按钮保留（高亮成「已展开」态） -->
-    <button
-      v-if="editable && (plusDotVisible || plusMenuOpen)"
-      :class="['plus-dot', { on: plusMenuOpen }]"
-      :style="{ left: plusDotX + 'px', top: plusDotY + 'px' }"
-      :title="plusMenuOpen ? '收起区块菜单' : '插入区块'"
-      :aria-expanded="plusMenuOpen ? 'true' : 'false'"
-      @mousedown.prevent
-      @mouseenter="openPlusMenu"
-      @click="openPlusMenu"
-    >
-      ＋
-    </button>
+    <BlockMenu v-if="editor" :editor="editor" :position="plusTargetPos" :x="plusDotX" :y="plusDotY"
+      :visible="plusDotVisible || plusMenuOpen" :editable="editable" @insert="onBlockInsert" @open="blockMenuActive = $event" @comment="toolbarRef?.openComment()" />
   </div>
 </template>

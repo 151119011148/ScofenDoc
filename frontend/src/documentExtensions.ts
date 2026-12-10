@@ -1,3 +1,5 @@
+import { BackgroundHighlight } from './extensions/BackgroundHighlight'
+import { BlockIdentity } from './extensions/BlockIdentity'
 import StarterKit from '@tiptap/starter-kit'
 import TaskList from '@tiptap/extension-task-list'
 import TaskItem from '@tiptap/extension-task-item'
@@ -28,7 +30,7 @@ export function documentExtensions(editable: boolean) {
     Table.configure({ resizable: editable, lastColumnResizable: true, allowTableNodeSelection: true, handleWidth: 6 }),
     TableRow, StyledTableHeader, StyledTableCell,
     Link.configure({ openOnClick: !editable, autolink: true, linkOnPaste: true, HTMLAttributes: { rel: 'noopener noreferrer' } }),
-    Underline, TextStyle, Color, ParagraphStyle, CommentMark,
+    Underline, TextStyle, Color, BackgroundHighlight, ParagraphStyle, BlockIdentity, CommentMark,
     DocumentImage.configure({ inline: false, allowBase64: false }),
     MermaidBlock, AttachmentBlock, PlantUMLBlock, WhiteboardBlock, HeadingFold, HeadingNumber,
   ]

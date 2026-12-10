@@ -5,6 +5,8 @@ import { TextSelection } from '@tiptap/pm/state'
 import type { Node as PMNode } from '@tiptap/pm/model'
 import type * as Y from 'yjs'
 import { api, type ShareCandidate } from '../api'
+import { announceMenu, listenForOtherMenus } from '../editorMenus'
+import { BACKGROUND_COLORS } from '../editorColors'
 import { getLastColor, setLastColor } from '../colorMemory'
 import { getLastHeading, headingName, headingShort, setLastHeading } from '../headingMemory'
 import {
@@ -71,6 +73,8 @@ const emit = defineEmits<{ (e: 'close-comments'): void }>()
 
 /* ---------------- 显隐与定位 ---------------- */
 
+const menuOwner = {}
+let stopMenus = () => {}
 const barVisible = ref(false)
 const barPos = ref({ left: 0, top: 0 })
 const rootEl = ref<HTMLElement | null>(null)
@@ -79,6 +83,7 @@ const barW = ref(340)
 const barH = ref(40)
 
 /** 当前展开的下拉/输入面板 */
+const panelStyle = ref<Record<string, string>>({})
 const panel = ref<'' | 'heading' | 'list' | 'color' | 'link' | 'more' | 'comment' | 'paragraph'>('')
 
 const linkUrl = ref('')
@@ -275,6 +280,7 @@ function updatePosition() {
   top = Math.max(8, Math.min(top, vh - h - 8))
 
   barPos.value = { left, top }
+  if (!barVisible.value) announceMenu(menuOwner)
   barVisible.value = true
 
   // 首帧量不到真实宽高，渲染后按实际尺寸再校正一次
@@ -464,7 +470,7 @@ const paraState = computed(() => {
 const PANEL_HEIGHT: Record<string, number> = {
   heading: 360,
   list: 240,
-  color: 150,
+  color: 280,
   link: 70,
   more: 220,
   comment: 232,
@@ -478,10 +484,32 @@ const panelUp = computed(() => {
   return barPos.value.top > need
 })
 
+// Measure the actual panel: long labels and mobile wrapping must not escape the viewport.
+watch([panel, barPos], async () => {
+  panelStyle.value = {}
+  await nextTick()
+  if (!panel.value) return
+  const element = rootEl.value?.querySelector<HTMLElement>('.sel-panel')
+  if (!element) return
+  const rect = element.getBoundingClientRect()
+  const above = barPos.value.top - 14
+  const below = innerHeight - barPos.value.top - barH.value - 14
+  const upwards = above > below
+  const available = Math.max(80, upwards ? above : below)
+  const height = Math.min(element.scrollHeight + 2, available)
+  panelStyle.value = {
+    position: 'fixed', bottom: 'auto',
+    left: Math.max(8, Math.min(barPos.value.left, innerWidth - rect.width - 8)) + 'px',
+    top: (upwards ? Math.max(8, barPos.value.top - height - 6) : barPos.value.top + barH.value + 6) + 'px',
+    maxHeight: available + 'px',
+  }
+})
+
 /* ---------------- 格式命令 ---------------- */
 
 function togglePanel(p: typeof panel.value) {
   const next = panel.value === p ? '' : p
+  if (next) announceMenu(menuOwner)
   panel.value = next
   if (next === 'link') {
     const href = (props.editor?.getAttributes('link').href as string) || ''
@@ -602,6 +630,7 @@ function clearFormat() {
     .unsetUnderline()
     .unsetCode()
     .unsetColor()
+    .unsetHighlight()
     .unsetLink()
     // 段落级排版（对齐/行高/字号）也一并清掉，否则「清除格式」之后
     // 选中的几行看起来还是被调过，和按钮名字对不上
@@ -764,6 +793,14 @@ function updateCommentMarks(id: string, mode: 'resolve' | 'reopen' | 'remove') {
   tick.value++
 }
 
+function applyHighlight(color?: string) {
+  const e = props.editor
+  if (!e || !props.editable) return
+  if (color) e.chain().focus().setHighlight(color).run()
+  else e.chain().focus().unsetHighlight().run()
+  panel.value = ''; tick.value++
+}
+
 function openComment() {
   const e = props.editor
   if (!e || !props.editable) return
@@ -773,6 +810,7 @@ function openComment() {
     return
   }
   if (e.state.selection.empty) return
+  updatePosition()
   togglePanel('comment')
 }
 
@@ -892,7 +930,7 @@ function onDocDown(e: MouseEvent) {
   const t = e.target as HTMLElement | null
 
   // 点到工具条/面板之外：收起下拉
-  if (panel.value && !rootEl.value?.contains(t)) panel.value = ''
+  if (!rootEl.value?.contains(t)) { panel.value = ''; hideBar() }
 
   if (!threadId.value) return
   if (t?.closest?.('.cmt-pop')) return
@@ -953,10 +991,11 @@ function bindEditor(e?: Editor) {
 }
 
 onMounted(() => {
+  stopMenus = listenForOtherMenus(menuOwner, () => { panel.value = ''; hideBar(); clearSettle() })
   bindEditor(props.editor)
   bindDoc(props.ydoc)
   document.addEventListener('scroll', onDocScroll, true)
-  document.addEventListener('mousedown', onDocDown, true)
+  document.addEventListener('pointerdown', onDocDown, true)
   document.addEventListener('keydown', onKeyDown)
   // 拖选的「按下 / 松开」：用 pointer 事件，鼠标和触屏（长按拖选）都覆盖
   document.addEventListener('pointerdown', onPointerDown, true)
@@ -967,11 +1006,12 @@ onMounted(() => {
 })
 
 onBeforeUnmount(() => {
+  stopMenus()
   bindEditor(undefined)
   unbindDoc?.()
   clearSettle()
   document.removeEventListener('scroll', onDocScroll, true)
-  document.removeEventListener('mousedown', onDocDown, true)
+  document.removeEventListener('pointerdown', onDocDown, true)
   document.removeEventListener('keydown', onKeyDown)
   document.removeEventListener('pointerdown', onPointerDown, true)
   window.removeEventListener('pointerup', onPointerUp, true)
@@ -994,7 +1034,7 @@ watch(
 )
 
 /** 供父组件在「点击正文里的批注」时调用 */
-defineExpose({ openThread, closeThread })
+defineExpose({ openThread, closeThread, openComment })
 </script>
 
 <template>
@@ -1108,7 +1148,7 @@ defineExpose({ openThread, closeThread })
     </div>
 
     <!-- 段落排版：对齐 / 行高 / 字号，一次作用于选区内的所有段落 -->
-    <div v-if="panel === 'paragraph'" class="sel-panel sel-para">
+    <div v-if="panel === 'paragraph'" class="sel-panel sel-para" :style="panelStyle">
       <div class="sel-sect">
         对齐
         <span v-if="paraState.mixed" class="sel-mixed-tip">选区内不一致，点击即统一</span>
@@ -1159,7 +1199,7 @@ defineExpose({ openThread, closeThread })
     </div>
 
     <!-- 标题 -->
-    <div v-if="panel === 'heading'" class="sel-panel">
+    <div v-if="panel === 'heading'" class="sel-panel" :style="panelStyle">
       <button class="sel-item" :class="{ on: headingLabel === 'T' }" @mousedown="keepSelection" @click="setHeading(0)">
         <span class="sel-ic">¶</span>正文
         <span v-if="recentHeading === 0" class="sel-last">上次</span>
@@ -1196,7 +1236,7 @@ defineExpose({ openThread, closeThread })
     </div>
 
     <!-- 列表 -->
-    <div v-if="panel === 'list'" class="sel-panel">
+    <div v-if="panel === 'list'" class="sel-panel" :style="panelStyle">
       <button class="sel-item" :class="{ on: listKind === 'bullet' }" @mousedown="keepSelection" @click="setList('bullet')">
         <span class="sel-ic">•</span>无序列表
       </button>
@@ -1226,7 +1266,7 @@ defineExpose({ openThread, closeThread })
     </div>
 
     <!-- 颜色：只有点 ▾ 才展开；日常改色单击 A 一步完成 -->
-    <div v-if="panel === 'color'" class="sel-panel sel-colors">
+    <div v-if="panel === 'color'" class="sel-panel sel-colors" :style="panelStyle">
       <div class="sel-colors-title">字体颜色</div>
       <div class="sel-colors-grid">
         <button
@@ -1244,10 +1284,17 @@ defineExpose({ openThread, closeThread })
         />
       </div>
       <button class="sel-colors-reset" @mousedown="keepSelection" @click="applyColor('')">恢复默认</button>
+      <span class="sel-sep-line" />
+      <div class="sel-sect">背景颜色</div>
+      <div class="sel-colors-grid">
+        <button v-for="c in BACKGROUND_COLORS" :key="c.value" class="swatch" :title="'背景：' + c.name"
+          :style="{ background: c.value }" :aria-label="'背景：' + c.name" @mousedown="keepSelection" @click="applyHighlight(c.value)" />
+      </div>
+      <button class="sel-item" @mousedown="keepSelection" @click="applyHighlight()"><span class="sel-ic">↺</span>清除背景颜色</button>
     </div>
 
     <!-- 链接 -->
-    <div v-if="panel === 'link'" class="sel-panel sel-link" @mousedown="keepFocus">
+    <div v-if="panel === 'link'" class="sel-panel sel-link" :style="panelStyle" @mousedown="keepFocus">
       <input
         ref="linkInput"
         v-model="linkUrl"
@@ -1261,7 +1308,7 @@ defineExpose({ openThread, closeThread })
     </div>
 
     <!-- 更多 -->
-    <div v-if="panel === 'more'" class="sel-panel">
+    <div v-if="panel === 'more'" class="sel-panel" :style="panelStyle">
       <button class="sel-item" @mousedown="keepSelection" @click="runBlock('quote')">
         <span class="sel-ic">❝</span>引用
       </button>
@@ -1281,7 +1328,7 @@ defineExpose({ openThread, closeThread })
     </div>
 
     <!-- 写评论 -->
-    <div v-if="panel === 'comment'" class="sel-panel sel-comment" @mousedown="keepFocus">
+    <div v-if="panel === 'comment'" class="sel-panel sel-comment" :style="panelStyle" @mousedown="keepFocus">
       <div class="sel-comment-head">评论选中内容</div>
       <textarea
         ref="commentInput"

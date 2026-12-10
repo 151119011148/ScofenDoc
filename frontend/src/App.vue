@@ -87,6 +87,7 @@ const readingMode = ref(false)
 const focusMode = ref(false)
 const showDocInfo = ref(false)
 const pageWidth = ref<PageWidth>('standard')
+const formatToolbar = ref(false)
 const collabStatus = ref({ connected: false, peers: 0, error: '' })
 const wordExport = ref<{ id: number; state: 'busy' | 'done' | 'error'; message: string }>()
 const wordDownload = shallowRef<{ id: number; title: string; blob: Blob }>()
@@ -240,6 +241,16 @@ const currentSpace = computed(() => workspaces.value.find((w) => w.id === curren
  * 好处是文档被改写、标题前后加字都不影响跳转。
  */
 const pendingAnchor = ref('')
+const pendingBlock = ref<{ docId: number; id: string } | null>(null)
+function scrollToBlock(docId: number, id: string, tries = 0) {
+  if (currentDocId.value !== docId || pendingBlock.value?.id !== id) return
+  const target = outlineEditor.value?.view.dom.querySelector<HTMLElement>(`[data-block-id="${id}"]`)
+  if (target) {
+    target.scrollIntoView({ block: 'center' })
+    target.classList.add('linked-block')
+    window.setTimeout(() => target.classList.remove('linked-block'), 2500)
+  } else if (tries < 20) window.setTimeout(() => scrollToBlock(docId, id, tries + 1), 150)
+}
 
 function normAnchor(s: string) {
   return s
@@ -318,7 +329,7 @@ function scrollToAnchor(anchor: string, tries = 0) {
  * 编辑器里点了站内链接。
  * spaceId 与当前不同就先切空间，再按 docId 选文档；同空间直接选，不整页刷新。
  */
-async function onNavigate(payload: { spaceId: number; docId: number; anchor: string }) {
+async function onNavigate(payload: { spaceId: number; docId: number; anchor: string; block?: string }) {
   const anchor = payload.anchor || ''
   view.value = 'doc'
   searchQuery.value = ''
@@ -348,7 +359,9 @@ async function onNavigate(payload: { spaceId: number; docId: number; anchor: str
 
   // selectDoc 会清掉锚点（用户手动选文档时不该带着旧锚点），所以放在它之后设置
   pendingAnchor.value = anchor
+  pendingBlock.value = payload.block && /^[a-f0-9]{32}$/.test(payload.block) ? { docId: payload.docId || currentDocId.value!, id: payload.block } : null
   syncUrl()
+  if (pendingBlock.value) scrollToBlock(pendingBlock.value.docId, pendingBlock.value.id)
   if (anchor) scrollToAnchor(anchor)
 }
 
@@ -637,6 +650,7 @@ function syncUrl() {
   if (!sharedMode.value && currentDocId.value && view.value !== 'home') params.set('doc', String(currentDocId.value))
   // 锚点只在「从别处跳进来」时带上，方便把定位结果整条链接发出去
   if (pendingAnchor.value && view.value !== 'home') params.set('h', pendingAnchor.value)
+  if (view.value === 'doc' && pendingBlock.value?.docId === currentDocId.value) params.set('block', pendingBlock.value.id)
   const qs = params.toString()
   const hash = shareToken.value ? `#${new URLSearchParams({ share: shareToken.value })}` : ''
   history.replaceState(null, '', location.pathname + (qs ? `?${qs}` : '') + hash)
@@ -826,6 +840,7 @@ async function onWorkflowCreated(doc: Doc, file?: File) {
 async function onEditorSynced(id: number, editor: Editor) {
   if (id !== currentDocId.value) return
   editorSyncedId.value = id
+  if (pendingBlock.value?.docId === id) { await nextTick(); scrollToBlock(id, pendingBlock.value.id) }
   const job = pendingImport.value
   if (!job || job.id !== id || job.busy) return
   await nextTick()
@@ -838,6 +853,14 @@ async function onEditorSynced(id: number, editor: Editor) {
   } catch (e) { showError(e) }
   finally { job.busy = false }
 }
+
+// Authentication and initial Yjs sync can arrive in either order. Resume an import
+// once both permissions and the synced editor are ready, without requiring a retry click.
+watch([canEditDoc, editorSyncedId], ([editable, id]) => {
+  const job = pendingImport.value
+  const editor = outlineEditor.value
+  if (editable && job && !job.busy && job.id === id && editor && !editor.isDestroyed) void onEditorSynced(id!, editor)
+})
 
 async function exportFile(format: 'markdown' | 'pdf' | 'word') {
   const doc = currentDoc.value
@@ -891,6 +914,10 @@ function documentAction(action: DocumentAction) {
       if (compactLayout.value) outlineOpen.value = !outlineOpen.value
       else outlineCollapsed.value = !outlineCollapsed.value
       break
+    case 'toolbar':
+      formatToolbar.value = !formatToolbar.value
+      if (session.value) localStorage.setItem(`scofendoc.formatToolbar.${session.value.user.id}`, String(formatToolbar.value))
+      break
     case 'find': findOpen.value = true; break
     case 'favorite': void toggleFavorite(); break
     case 'attachments': showAttachments.value = true; break
@@ -913,7 +940,8 @@ function setPageWidth(width: PageWidth) {
 
 watch(() => session.value?.user.id, user => {
   const width = user ? localStorage.getItem(`scofendoc.pageWidth.${user}`) : null
-  pageWidth.value = width === 'wide' || width === 'narrow' ? width : 'standard'
+  formatToolbar.value = !!user && localStorage.getItem(`scofendoc.formatToolbar.${user}`) === 'true'
+  pageWidth.value = width === 'wide' || width === 'narrow' || width === 'full' ? width : 'standard'
 }, { immediate: true })
 
 watch(titleInput, (input, _, onCleanup) => {
@@ -958,6 +986,7 @@ function selectDoc(doc: Doc) {
   titleDraft.value = doc.title
   // 手动点树选文档时不该带着上一跳的锚点
   pendingAnchor.value = ''
+  pendingBlock.value = null
   // 从搜索/主页点进来时，要回到文档视图
   view.value = 'doc'
   searchQuery.value = ''
@@ -1480,6 +1509,9 @@ async function boot() {
   // 锚点同样要提前存下来：loadDocs → selectDoc → syncUrl 会重写地址栏，
   // 等到末尾再读 location.search 时 &h= 已经被清掉，带锚点的链接就再也不会定位
   const bootAnchor = bootParams.get('h') || ''
+  const block = bootParams.get('block') || ''
+  const linkedDoc = bootDocId || Number(bootParams.get('shared'))
+  pendingBlock.value = linkedDoc > 0 && /^[a-f0-9]{32}$/.test(block) ? { docId: linkedDoc, id: block } : null
   view.value = wantsDoc ? 'doc' : 'home'
   try {
     loading.value = true
@@ -1706,7 +1738,7 @@ boot()
             <button type="button" class="icon-button doc-notice-trigger" title="文档消息" aria-label="文档消息" @click="notificationOpen = true; refreshNotices()"><AppIcon name="bell" /><span v-if="unreadNotices" class="notification-dot" /></button>
             <DocumentMenu v-if="docPermissions" :key="currentDoc.id" :favorite="favorite" :template="isTemplate" :can-manage="docPermissions.canManage"
               :can-edit="canEditDoc" :can-create="canWrite" :is-team="isTeam" :busy="workflowBusy" :export-ready="editorSyncedId === currentDoc.id"
-              :attachment-count="currentDoc.attachmentCount || 0" :page-width="pageWidth" :focused="focusMode" :outline-collapsed="compactLayout ? !outlineOpen : outlineCollapsed"
+              :attachment-count="currentDoc.attachmentCount || 0" :toolbar-visible="formatToolbar" :page-width="pageWidth" :focused="focusMode" :outline-collapsed="compactLayout ? !outlineOpen : outlineCollapsed"
               @action="documentAction" @width="setPageWidth" @open="findOpen = false" />
             <span class="topbar-divider" />
             <button type="button" class="icon-button doc-find-trigger" title="查找和替换 (Ctrl F)" aria-label="查找和替换" :disabled="!outlineEditor" @click="findOpen = true"><AppIcon name="search" /></button>
@@ -1836,6 +1868,7 @@ boot()
               :user-name="session.user.displayName"
               :user-color="session.user.color"
               :editable="canEditDoc && !readingMode"
+              :toolbar-visible="formatToolbar"
               :space-id="currentSpaceId ?? 0"
               :comments-open="showComments"
               :focus-thread="focusThread"

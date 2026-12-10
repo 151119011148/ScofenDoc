@@ -1,24 +1,27 @@
 <script setup lang="ts">
 import { nextTick, onBeforeUnmount, onMounted, ref } from 'vue'
+import { announceMenu, listenForOtherMenus } from '../editorMenus'
 import AppIcon from './AppIcon.vue'
 
 export type DocumentAction = 'focus' | 'outline' | 'find' | 'favorite' | 'attachments' | 'comments' | 'child' | 'copy' | 'template'
-  | 'word' | 'markdown' | 'pdf' | 'versions' | 'share' | 'members' | 'info'
-export type PageWidth = 'narrow' | 'standard' | 'wide'
+  | 'toolbar' | 'word' | 'markdown' | 'pdf' | 'versions' | 'share' | 'members' | 'info'
+export type PageWidth = 'narrow' | 'standard' | 'wide' | 'full'
 const props = defineProps<{
   favorite: boolean; template: boolean; canManage: boolean; canEdit: boolean; canCreate: boolean
   isTeam: boolean; busy: boolean; exportReady: boolean; attachmentCount: number
-  pageWidth: PageWidth; focused: boolean; outlineCollapsed: boolean
+  toolbarVisible: boolean; pageWidth: PageWidth; focused: boolean; outlineCollapsed: boolean
 }>()
 const emit = defineEmits<{ (e: 'action', action: DocumentAction): void; (e: 'width', width: PageWidth): void; (e: 'open'): void }>()
 const root = ref<HTMLElement>()
 const trigger = ref<HTMLButtonElement>()
+const owner = {}
+let stopMenus = () => {}
 const open = ref(false)
 const submenu = ref('')
 const widths: { key: PageWidth; label: string; hint: string }[] = [
-  { key: 'narrow', label: '窄版', hint: '640 px' },
-  { key: 'standard', label: '标准', hint: '820 px' },
-  { key: 'wide', label: '宽版', hint: '1200 px' },
+  { key: 'standard', label: '默认', hint: '820 px' },
+  { key: 'wide', label: '较宽', hint: '1200 px' },
+  { key: 'full', label: '全宽', hint: '适应窗口' },
 ]
 function close(restoreFocus = false) {
   open.value = false
@@ -33,6 +36,7 @@ async function showSubmenu(value: string, focus = false) {
 }
 async function toggle(focus = false) {
   if (open.value && !focus) { close(); return }
+  announceMenu(owner)
   emit('open')
   open.value = true
   if (focus) { await nextTick(); root.value?.querySelector<HTMLButtonElement>('.document-menu-popup button')?.focus() }
@@ -58,8 +62,8 @@ function keydown(event: KeyboardEvent) {
     : (index + (event.key === 'ArrowDown' ? 1 : -1) + buttons.length) % buttons.length
   buttons[next]?.focus()
 }
-onMounted(() => document.addEventListener('pointerdown', outside))
-onBeforeUnmount(() => document.removeEventListener('pointerdown', outside))
+onMounted(() => { document.addEventListener('pointerdown', outside, true); stopMenus = listenForOtherMenus(owner, close) })
+onBeforeUnmount(() => { document.removeEventListener('pointerdown', outside, true); stopMenus() })
 </script>
 
 <template>
@@ -83,6 +87,7 @@ onBeforeUnmount(() => document.removeEventListener('pointerdown', outside))
         </div>
         <button type="button" role="menuitem" @mouseenter="submenu = ''" @click="action('focus')"><AppIcon name="focus" /><span>{{ focused ? '退出专注模式' : '专注模式' }}</span><kbd v-if="focused">Esc</kbd></button>
         <button type="button" role="menuitem" @mouseenter="submenu = ''" @click="action('outline')"><AppIcon name="sidebar" /><span>{{ outlineCollapsed ? '展开文档大纲' : '收起文档大纲' }}</span></button>
+        <button v-if="canEdit" type="button" role="menuitemcheckbox" :aria-checked="toolbarVisible" @mouseenter="submenu = ''" @click="action('toolbar')"><AppIcon name="edit" /><span>{{ toolbarVisible ? '隐藏格式工具栏' : '显示格式工具栏' }}</span></button>
         <button type="button" role="menuitem" @mouseenter="submenu = ''" @click="action('find')"><AppIcon name="search" /><span>查找和替换</span><kbd>Ctrl F</kbd></button>
       </div>
       <div class="document-menu-group" @mouseenter="submenu = ''">
@@ -101,6 +106,7 @@ onBeforeUnmount(() => document.removeEventListener('pointerdown', outside))
           </button>
           <div v-if="submenu === 'download'" class="document-submenu" role="menu" aria-label="下载格式">
             <button type="button" role="menuitem" :disabled="busy || !exportReady" @click="action('word')"><span class="format-icon word">W</span><span>Word 文档</span><small>.docx</small></button>
+            <button type="button" role="menuitem" :disabled="busy || !exportReady" @click="action('pdf')"><AppIcon name="print" /><span>PDF 文档</span><small>打印保存</small></button>
             <button type="button" role="menuitem" :disabled="busy || !exportReady" @click="action('markdown')"><span class="format-icon markdown">M</span><span>Markdown</span><small>.md</small></button>
           </div>
         </div>

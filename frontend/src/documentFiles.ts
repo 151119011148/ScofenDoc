@@ -112,6 +112,7 @@ function renderMarkdown(node: Node): string {
   const block = (value: string) => '\n\n' + value + '\n\n'
   if (/^H[1-6]$/.test(node.tagName)) return block('#'.repeat(Number(node.tagName.slice(1))) + ' ' + children())
   switch (node.tagName) {
+    case 'MARK': return node.hasAttribute('data-highlight') ? `<mark data-highlight="${node.dataset.highlight}">${children()}</mark>` : children()
     case 'P': return block(children())
     case 'DIV':
       if (node.hasAttribute('data-whiteboard')) return fenced(node.dataset.xml || '', 'drawio') + children()
@@ -204,7 +205,7 @@ export async function printDocument(editor: Editor, docId: number, title: string
   heading.textContent = title
   html.body.prepend(heading)
   const css = html.createElement('style')
-  css.textContent = 'body{font:14px/1.65 system-ui,sans-serif;color:#171a22}img{max-width:100%}table{border-collapse:collapse;width:100%}td,th{border:1px solid #ccd1db;padding:.35em}pre{white-space:pre-wrap;background:#f1f3f6;padding:10px}blockquote{border-left:3px solid #ccd1db;padding-left:14px} @page{margin:16mm}'
+  css.textContent = 'body{font:16px/1.75 system-ui,sans-serif;color:#171a22}img{max-width:100%}table{border-collapse:collapse;width:100%}td,th{border:1px solid #ccd1db;padding:.35em}pre{white-space:pre-wrap;background:#f1f3f6;padding:10px}blockquote{border-left:3px solid #ccd1db;padding-left:14px} mark[data-highlight]{print-color-adjust:exact;-webkit-print-color-adjust:exact} h1{font-size:26px}h2{font-size:22px}h3{font-size:20px} @page{margin:16mm}'
   html.head.append(css)
   const frame = document.createElement('iframe')
   frame.style.cssText = 'position:fixed;left:-10000px;width:1024px;height:768px;border:0'
