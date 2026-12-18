@@ -4,15 +4,22 @@ import { marked } from 'marked'
 import { api } from './api'
 import { imageRequest } from './documentMedia'
 import { whiteboardId, whiteboardPreview } from './whiteboard'
+import { localFileUrl } from './localFileLink'
 
 const maxMarkdown = 8 * 1024 * 1024
+const documentSanitizer = DOMPurify(window)
+documentSanitizer.addHook('uponSanitizeAttribute', (node, data) => {
+  if (node.nodeName === 'A' && data.attrName === 'href' && localFileUrl(data.attrValue)) {
+    data.forceKeepAttr = true
+  }
+})
 
 function htmlDocument(html: string) {
   return new DOMParser().parseFromString(html, 'text/html')
 }
 
 function clean(html: string) {
-  return DOMPurify.sanitize(html, {
+  return documentSanitizer.sanitize(html, {
     USE_PROFILES: { html: true }, ADD_TAGS: ['input'],
     FORBID_TAGS: ['style', 'iframe', 'form', 'button'],
   })

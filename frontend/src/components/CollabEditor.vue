@@ -21,6 +21,8 @@ import { announceMenu, listenForOtherMenus } from '../editorMenus'
 import SelectionToolbar from './SelectionToolbar.vue'
 import TableTools from './TableTools.vue'
 import ImageLightbox from './ImageLightbox.vue'
+import LocalFileLinkDialog from './LocalFileLinkDialog.vue'
+import { localFileLinkAt } from '../localFileLink'
 import { getLastColor, setLastColor } from '../colorMemory'
 import { setLastHeading } from '../headingMemory'
 import * as Y from 'yjs'
@@ -74,6 +76,7 @@ let provider: HocuspocusProvider | null = null
 
 /** 当前放大查看的正文配图；关掉即置空，组件自己 Teleport 到 body */
 const previewImage = ref<{ src: string; title: string } | null>(null)
+const previewLocalFile = ref<URL | null>(null)
 
 /* ---------------- 图片上传 ---------------- */
 
@@ -1589,6 +1592,7 @@ function onContentClick(e: MouseEvent) {
 
   const anchor = target?.closest?.('a[href]') as HTMLAnchorElement | null
   if (!anchor) return
+  if (onLocalFileClick(e)) return
   // 编辑态下按住修饰键点链接是「放光标进链接」，不拦截
   if (props.editable && (e.metaKey || e.ctrlKey)) return
 
@@ -1633,6 +1637,14 @@ function onContentClick(e: MouseEvent) {
     e.preventDefault()
     window.open(href, '_blank', 'noopener,noreferrer')
   }
+}
+
+function onLocalFileClick(event: MouseEvent) {
+  const url = localFileLinkAt(event.target)
+  if (!url) return false
+  event.preventDefault()
+  if (!props.editable || (!event.metaKey && !event.ctrlKey)) previewLocalFile.value = url
+  return true
 }
 </script>
 
@@ -1785,7 +1797,7 @@ function onContentClick(e: MouseEvent) {
     </div>
 
     <div class="content-host">
-      <EditorContent :editor="editor" class="content" @click="onContentClick" />
+      <EditorContent :editor="editor" class="content" @click="onContentClick" @auxclick.middle="onLocalFileClick" />
       <!-- 空白文档时把入口写出来：否则用户看不到从哪加图片、附件 -->
       <div v-if="docEmpty && editable" class="content-empty-tip">
         输入 <b>/</b> 插入图片、附件、表格等，也可以把文件直接拖进来
@@ -1821,6 +1833,7 @@ function onContentClick(e: MouseEvent) {
       :title="previewImage.title"
       @close="previewImage = null"
     />
+    <LocalFileLinkDialog v-if="previewLocalFile" :url="previewLocalFile" @close="previewLocalFile = null" />
 
     <!-- 选中文字后的浮动格式条（标题/列表/加粗/删除线/斜体/下划线/链接/代码/颜色/评论） -->
     <SelectionToolbar

@@ -5,10 +5,20 @@ import * as Y from 'yjs'
 import { yDocToProsemirrorJSON } from 'y-prosemirror'
 import { documentExtensions } from '../documentExtensions'
 import { documentMediaKey } from '../documentMedia'
+import { localFileLinkAt } from '../localFileLink'
+import LocalFileLinkDialog from './LocalFileLinkDialog.vue'
 const props = defineProps<{ docId: number; version: string; state: string }>()
 provide(documentMediaKey, { docId: props.docId, version: props.version })
 const editor = shallowRef<Editor>()
 const error = shallowRef('')
+const localFile = shallowRef<URL | null>(null)
+
+function handleLocalLink(event: MouseEvent) {
+  const url = localFileLinkAt(event.target)
+  if (!url) return
+  event.preventDefault()
+  localFile.value = url
+}
 onMounted(() => {
   const doc = new Y.Doc()
   try {
@@ -27,7 +37,8 @@ onBeforeUnmount(() => editor.value?.destroy())
 
 <template>
   <p v-if="error" role="alert">{{ error }}</p>
-  <EditorContent v-else :editor="editor" class="rich-history-preview" />
+  <EditorContent v-else :editor="editor" class="rich-history-preview" @click="handleLocalLink" @auxclick.middle="handleLocalLink" />
+  <LocalFileLinkDialog v-if="localFile" :url="localFile" @close="localFile = null" />
 </template>
 
 <style scoped>

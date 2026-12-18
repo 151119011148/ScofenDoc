@@ -21,6 +21,24 @@ import { ParagraphStyle } from './extensions/ParagraphStyle'
 import { CommentMark } from './extensions/CommentMark'
 import { DocumentImage } from './extensions/DocumentImage'
 import WhiteboardBlock from './extensions/WhiteboardBlock'
+import { markPasteRule } from '@tiptap/core'
+import { localFileUrl } from './localFileLink'
+
+const DocumentLink = Link.extend({
+  addPasteRules() {
+    return [
+      ...(this.parent?.() ?? []),
+      markPasteRule({
+        find: /file:\/\/[^\s<>"'`]+/gi,
+        type: this.type,
+        getAttributes: match => {
+          const url = localFileUrl(match[0])
+          return url ? { href: url.href } : false
+        },
+      }),
+    ]
+  },
+})
 
 /** The live editor, file import and history preview must understand the same nodes and marks. */
 export function documentExtensions(editable: boolean) {
@@ -29,7 +47,13 @@ export function documentExtensions(editable: boolean) {
     ListItemHeading, DiagramCodeBlock, TaskList, TaskItem.configure({ nested: true }),
     Table.configure({ resizable: editable, lastColumnResizable: true, allowTableNodeSelection: true, handleWidth: 6 }),
     TableRow, StyledTableHeader, StyledTableCell,
-    Link.configure({ openOnClick: !editable, autolink: true, linkOnPaste: true, HTMLAttributes: { rel: 'noopener noreferrer' } }),
+    DocumentLink.configure({
+      openOnClick: false,
+      autolink: true,
+      linkOnPaste: true,
+      isAllowedUri: (href, { defaultValidate }) => !!localFileUrl(href ?? '') || defaultValidate(href),
+      HTMLAttributes: { rel: 'noopener noreferrer' },
+    }),
     Underline, TextStyle, Color, BackgroundHighlight, ParagraphStyle, BlockIdentity, CommentMark,
     DocumentImage.configure({ inline: false, allowBase64: false }),
     MermaidBlock, AttachmentBlock, PlantUMLBlock, WhiteboardBlock, HeadingFold, HeadingNumber,

@@ -608,7 +608,7 @@ function applyLink() {
   const raw = linkUrl.value.trim()
   if (!raw) return removeLink()
   // 用户常常只敲 www.xxx.com / example.com，补协议；站内 ?space=&doc= 与 mailto/tel 保持原样
-  const href = /^(https?:|mailto:|tel:|#|\/|\?)/i.test(raw) ? raw : `https://${raw}`
+  const href = /^(https?:|file:|mailto:|tel:|#|\/|\?)/i.test(raw) ? raw : `https://${raw}`
   e.chain().focus().extendMarkRange('link').setLink({ href }).run()
   panel.value = ''
   tick.value++
